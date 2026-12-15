@@ -1,31 +1,17 @@
 [
   {
-    "id": "VL001",
-    "section": "MCQ",
-    "subject": "Vật lí",
-    "grade": "8",
-    "topic": "Chuyển động",
-    "difficulty": "NB",
-    "content": "Câu hỏi mẫu?",
-    "optionA": "Đáp án A",
-    "optionB": "Đáp án B",
-    "optionC": "Đáp án C",
-    "optionD": "Đáp án D",
-    "correctOption": "B",
-    "points": 0.25
+    "id": "VL001", "section": "MCQ", "subject": "Vật lí", "grade": "8",
+    "chapter": "Chủ đề Chuyển động", "lesson": "Bài Tốc độ", "topic": "Chuyển động",
+    "difficulty": "NB", "content": "Câu hỏi mẫu?",
+    "optionA": "Đáp án A", "optionB": "Đáp án B", "optionC": "Đáp án C", "optionD": "Đáp án D",
+    "correctOption": "B", "points": 0.25
   },
   {
-    "id": "VL002",
-    "section": "TF",
-    "subject": "Vật lí",
-    "grade": "8",
-    "topic": "Lực",
-    "difficulty": "TH",
-    "content": "Bốn nhận định đúng sai mẫu.",
-    "tfA": true,
-    "tfB": false,
-    "tfC": true,
-    "tfD": false,
-    "points": 1
+    "id": "VL002", "section": "TF", "subject": "Vật lí", "grade": "8",
+    "chapter": "Chủ đề Lực", "lesson": "Bài Lực", "topic": "Lực",
+    "difficulty": "TH", "content": "Bốn nhận định đúng sai mẫu.",
+    "optionA": "Nhận định A", "optionB": "Nhận định B", "optionC": "Nhận định C", "optionD": "Nhận định D",
+    "tf_key_a": true, "tf_key_b": false, "tf_key_c": true, "tf_key_d": false,
+    "tf_diff_a": "NB", "tf_diff_b": "TH", "tf_diff_c": "TH", "tf_diff_d": "VD", "points": 1
   }
 ]

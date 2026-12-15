@@ -73,7 +73,7 @@ Phiên bản nâng cấp bổ sung AI tạo câu hỏi và AI tạo toàn bộ �
 
 - API server: `/api/ai/generate`
 - AI key dùng phía server: `GEMINI_API_KEY`
-- Có thể đặt `GEMINI_MODEL`; mặc định là `gemini-2.5-flash`.
+- Có thể đặt `GEMINI_MODEL`; mặc định là `gemini-3.8-flash`.
 - AI tạo toàn bộ đề theo đúng ma trận NB/TH/VD/VDC và 4 dạng MCQ/TF/SHORT/ESSAY.
 - Đề AI tạo xong sẽ chuyển sang **Xem & Sửa đề** để giáo viên kiểm tra trước khi SAVE và phát mã đề.
 - Chức năng tạo đề từ ngân hàng cũ vẫn giữ nguyên.
@@ -87,15 +87,56 @@ NEXT_PUBLIC_SUPABASE_URL=...
 NEXT_PUBLIC_SUPABASE_ANON_KEY=...
 GEMINI_API_KEY=...
 # tùy chọn
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.8-flash
 ```
 
 
 ## Bản sửa ma trận, AI và lưu trữ
 
 1. API AI dùng endpoint đúng `/api/ai/generate` tại `app/api/ai/generate/route.ts`. Trước đây route bị đặt nhầm dưới `app/teacher/app/api/...`, khiến client nhận HTTP 404.
-2. Mặc định dùng `gemini-2.5-flash`; có thể đặt `GEMINI_MODEL` trong Vercel. Cấu hình `GEMINI_API_KEY` trong Project Settings → Environment Variables rồi redeploy.
+2. Mặc định dùng `gemini-3.8-flash`; có thể đặt `GEMINI_MODEL` trong Vercel. Cấu hình `GEMINI_API_KEY` trong Project Settings → Environment Variables rồi redeploy.
 3. Trang Ma trận có bảng theo Chương, Nội dung/đơn vị kiến thức, 4 loại câu hỏi và 3 mức độ (Biết/Hiểu/Vận dụng). Bảng ma trận tổng hợp cũ vẫn giữ để không làm mất luồng tạo đề từ ngân hàng.
 4. Chạy `supabase/migration_fix_matrix_ai_storage.sql` trong Supabase SQL Editor để bổ sung các cột mà code hiện tại sử dụng khi lưu đề, lưu ma trận và lưu bài nộp. Sao lưu dữ liệu trước khi chạy. Migration này dành cho schema legacy có `exams.id` kiểu text như `supabase_schema_v1.sql`; nếu dự án đang dùng schema mới có `exams.id` kiểu UUID thì cần đối chiếu schema trước, không chạy trực tiếp vì kiểu khóa chính không tương thích với mã đề dạng text.
 5. Không đưa `.env.local` hoặc khóa bí mật vào ZIP/Git. Tệp `.env.example` chỉ chứa giá trị minh họa.
 6. Nếu vẫn báo `Failed to fetch`, kiểm tra URL Supabase và anon key trong Vercel, project Supabase có hoạt động không, và RLS/network policies. Lỗi kết nối trình duyệt không thể khắc phục chỉ bằng code nếu biến môi trường hoặc dịch vụ bên ngoài sai.
+
+## 8. Nâng cấp V2 – Ngân hàng theo khối, ma trận Excel và tạo đề theo ma trận
+
+### Chức năng bổ sung
+
+- Ngân hàng câu hỏi được phân loại theo khối 6, 7, 8, 9, 10, 11 và 12.
+- Có thể tải ngân hàng của từng khối từ Supabase, nhập thêm câu hỏi từ Excel/CSV/JSON và lưu lâu dài lên Supabase.
+- Khi tạo đề từ ngân hàng, hệ thống chỉ lấy câu hỏi thuộc khối đang chọn; với ma trận chương/bài, hệ thống đối chiếu chủ đề/nội dung câu hỏi, dạng câu và mức độ nhận thức.
+- Với câu Đúng/Sai trong ma trận chi tiết, các số NB/TH/VD được hiểu là số ý nhận định; hệ thống chọn các ý tương ứng từ câu hỏi nguồn và tính điểm theo số ý được chọn.
+- Ma trận có thể nhập từ Excel, tự tạo/chỉnh sửa từng dòng, lưu thành mẫu theo khối, tải lại và xuất Excel.
+- Lưu đề dùng `access_code` làm khóa xung đột, đồng thời bảo đảm `id` có giá trị mặc định ở schema legacy.
+
+### Cập nhật Supabase (bắt buộc trước khi deploy)
+
+Với cơ sở dữ liệu V1 đang dùng cho `components/PhysicsArena.tsx`, mở Supabase → SQL Editor và chạy theo thứ tự nếu chưa chạy trước đó:
+
+1. `supabase_schema_v1.sql` (schema nền V1).
+2. `supabase/migration_fix_matrix_ai_storage.sql` (các cột lưu đề/ma trận/bài nộp mà ứng dụng hiện tại đang sử dụng).
+3. `supabase/migration_upgrade_bank_matrix_v2.sql` (hai bảng mới `question_bank_items`, `assessment_matrices`, đồng thời vá cột/khóa lưu đề legacy).
+
+Nếu bước 1 và 2 đã được thực hiện trước đây thì chỉ cần chạy bước 3. Migration V2 không xóa dữ liệu cũ. Không chạy `supabase/schema.sql` thay cho schema V1 trong một cơ sở dữ liệu đang dùng các bảng legacy của ứng dụng, vì đó là cấu trúc mới khác kiểu khóa và luồng dữ liệu.
+
+### Cách sử dụng
+
+1. Mở **Ngân hàng câu hỏi**, chọn khối cần làm việc.
+2. Nhấn **Tải ngân hàng** để lấy dữ liệu đã lưu. Nhập Excel/JSON hoặc thêm câu mới; sau đó nhấn **Lưu ngân hàng lên Supabase**.
+3. Mở **Ma trận & Tạo đề**, chọn cùng khối. Nhập ma trận Excel hoặc tự tạo các dòng chương/bài và số lượng theo dạng/mức độ.
+4. Nhấn **Lưu ma trận** để dùng lại; có thể xuất Excel hoặc tải ma trận đã lưu.
+5. Nhấn **Tạo đề từ ngân hàng**. Hệ thống báo rõ số câu/ý đã chọn so với số ô yêu cầu. Nếu thiếu, bổ sung câu hỏi đúng khối, chủ đề, dạng và mức độ rồi tạo lại.
+6. Kiểm tra đề trong **Xem & Sửa đề**, nhấn lưu chỉnh sửa trước khi phát hành link.
+
+### Lưu ý về bảo mật và tương thích
+
+- Ứng dụng V1 hiện dùng Supabase anon key ở trình duyệt và cơ chế mật khẩu giáo viên qua RPC; các policy V2 tiếp tục tương thích mô hình này để không làm gián đoạn triển khai. Đây chưa phải RLS cách ly dữ liệu theo tài khoản. Khi cần triển khai nhiều giáo viên/trường độc lập, cần chuyển sang Supabase Auth và owner-based RLS.
+- Chạy SQL migration trước khi deploy bản code V2; nếu không, thao tác lưu/tải ngân hàng hoặc ma trận sẽ báo thiếu bảng.
+- Không đưa `app/.env.local`, `.env.local`, khóa Supabase hoặc `GEMINI_API_KEY` vào GitHub/ZIP chia sẻ. Chỉ giữ `.env.example` với giá trị minh họa.
+
+### Cập nhật AI theo mô hình Gemini hiện hành
+
+- Route AI chính đặt mặc định `GEMINI_MODEL=gemini-3.8-flash`; có thể đổi model bằng biến môi trường Vercel nếu tài khoản/project có quyền truy cập model đó. Google hiện liệt kê Gemini 3.8 Flash là model ổn định và khuyến nghị dùng cho dự án mới.
+- Để hạn chế rủi ro khi thay đổi đồng thời nhiều thành phần đang chạy, V2 giữ nguyên SDK `@google/generative-ai` và luồng `generateContent` hiện tại. Google đã giới thiệu Interactions API làm giao diện mặc định mới từ tháng 6/2026 và xem `generateContent` là giao diện legacy; nên lên kế hoạch chuyển SDK/API thành một đợt riêng sau khi kiểm thử đầy đủ luồng tài liệu PDF/ảnh và đầu ra JSON. V2 không tuyên bố đã hoàn tất việc chuyển API này.

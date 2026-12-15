@@ -19,6 +19,8 @@ type Question = {
   subject: string;
   grade: string;
   topic: string;
+  chapter?: string;
+  lesson?: string;
   difficulty: Difficulty;
   content: string;
   videoUrl?: string;
@@ -232,6 +234,8 @@ function parseRow(r: Record<string, any>): Question {
     subject: String(r.subject || "Khoa học tự nhiên"),
     grade: String(r.grade || "7"),
     topic: String(r.topic || "Chủ đề mới"),
+    chapter: String(r.chapter || r.chuong || ""),
+    lesson: String(r.lesson || r.bai || ""),
     difficulty: (String(r.difficulty || "TH").toUpperCase() as Difficulty),
     content: String(r.content || ""),
     videoUrl: String(r.videoUrl || "") || undefined,
@@ -249,6 +253,13 @@ export default function PhysicsArena() {
   const [mode, setMode] = useState<"teacher" | "student">("teacher");
   const [tab, setTab] = useState<"bank" | "matrix" | "exam" | "grading" | "stats" | "ai_gen" | "teacher_accounts">("bank");
   const [questions, setQuestions] = useState<Question[]>(seed);
+  const [selectedGrade, setSelectedGrade] = useState<string>("7");
+  const [bankSearch, setBankSearch] = useState("");
+  const [isSavingBank, setIsSavingBank] = useState(false);
+  const [isLoadingBank, setIsLoadingBank] = useState(false);
+  const [matrixTitle, setMatrixTitle] = useState("Ma trận kiểm tra KHTN");
+  const [savedMatrices, setSavedMatrices] = useState<Array<{id:string; title:string; grade:string; matrix_data:MatrixRow[]}>>([]);
+  const [isSavingMatrix, setIsSavingMatrix] = useState(false);
   const [matrix, setMatrix] = useState<Matrix>(defaultMatrix);
   const [matrixRows, setMatrixRows] = useState<MatrixRow[]>([
     { id: "r1", chapter: "Chương II. Ánh sáng", unit: "Bài 5. Khúc xạ ánh sáng (2t)", pointValues: { MCQ: 0.25, TF: 0.25, SHORT: 0.5, ESSAY: 0.5 }, counts: { ...blankCounts(), ESSAY: { NB: 1, TH: 0, VD: 0 } } },
@@ -391,6 +402,7 @@ export default function PhysicsArena() {
           setExam(loadedExam);
           setExamMinutes(duration);
           setExamTopic(String(data?.topic || data?.title || "Chủ đề kiểm tra"));
+          if (loadedExam[0]?.grade) setSelectedGrade(String(loadedExam[0].grade));
           if (Array.isArray(data?.matrix_data) && data.matrix_data.length) setMatrixRows(data.matrix_data as MatrixRow[]);
           deadlineRef.current = null;
           setExamStarted(false);
@@ -401,6 +413,13 @@ export default function PhysicsArena() {
         }
       }
       fetchExamFromCloud();
+    }
+  }, []);
+  useEffect(() => {
+    const hasExamLink = new URLSearchParams(window.location.search).has("exam");
+    if (supabase && !hasExamLink) {
+      void loadQuestionBank("7");
+      void loadSavedMatrices();
     }
   }, []);
   const autoScore = useMemo(() => exam.reduce((sum, q) => sum + getQuestionAutoScore(q, answers[q.id]), 0), [exam, answers]);
@@ -498,7 +517,7 @@ export default function PhysicsArena() {
     setIsLoadingPublishedExams(true);
     const { data, error } = await supabase
       .from("exams")
-      .select("id, title, topic, duration")
+      .select("id, access_code, title, topic, duration_minutes")
       .order("id", { ascending: false });
     setIsLoadingPublishedExams(false);
     if (error) {
@@ -507,11 +526,11 @@ export default function PhysicsArena() {
     }
     setPublishedExams(
       (data || []).map((item: any) => ({
-        id: String(item.id),
+        id: String(item.access_code || item.id),
         title: item.title,
         topic: item.topic,
-        duration: Number(item.duration || 0),
-        link: `${window.location.origin}/?exam=${encodeURIComponent(String(item.id))}`
+        duration: Number(item.duration_minutes || 0),
+        link: `${window.location.origin}/?exam=${encodeURIComponent(String(item.access_code || item.id))}`
       }))
     );
   }
@@ -687,7 +706,7 @@ export default function PhysicsArena() {
     const { data: examData, error: examError } = await supabase
       .from("exams")
       .select("questions_data, topic, title")
-      .eq("id", lookupExamCode.trim())
+      .eq("access_code", lookupExamCode.trim())
       .single();
     if (!examError && examData?.questions_data) {
       setLookupQuestions(examData.questions_data as Question[]);
@@ -697,37 +716,162 @@ export default function PhysicsArena() {
     }
     setNotice("Đã tìm thấy thông tin bài làm của học sinh!");
   }
+  async function loadQuestionBank(gradeValue = selectedGrade) {
+    if (!supabase) { setNotice("Chưa cấu hình Supabase để tải ngân hàng câu hỏi."); return; }
+    setIsLoadingBank(true);
+    const { data, error } = await supabase.from("question_bank_items").select("id, grade, payload").eq("grade", gradeValue).order("created_at", { ascending: false });
+    setIsLoadingBank(false);
+    if (error) { setNotice("Không tải được ngân hàng câu hỏi: " + error.message); return; }
+    const loaded = (data || []).map((row: any) => ({ ...(row.payload || {}), id: String(row.id), grade: String(row.grade || gradeValue) })) as Question[];
+    setQuestions(prev => loaded.length ? loaded : prev.filter(q => String(q.grade) === gradeValue));
+    setNotice(`Đã tải ${loaded.length} câu hỏi của khối ${gradeValue}${loaded.length ? "" : " (chưa có dữ liệu lưu; dữ liệu mẫu hiện tại được giữ nguyên)"}.`);
+  }
+
+  async function saveQuestionBank() {
+    if (!supabase) { setNotice("Chưa cấu hình Supabase. Không thể lưu ngân hàng."); return; }
+    const rows = questions.filter(q => String(q.grade) === selectedGrade);
+    if (!rows.length) { setNotice(`Ngân hàng khối ${selectedGrade} chưa có câu hỏi để lưu.`); return; }
+    setIsSavingBank(true);
+    const payload = rows.map(q => ({ id: String(q.id), grade: String(q.grade), subject: q.subject || "Khoa học tự nhiên", topic: q.topic || "", section: q.section, difficulty: q.difficulty, payload: q, updated_at: new Date().toISOString() }));
+    const { error } = await supabase.from("question_bank_items").upsert(payload, { onConflict: "id" });
+    setIsSavingBank(false);
+    if (error) { setNotice("Lưu ngân hàng thất bại: " + error.message); return; }
+    setNotice(`Đã lưu ${rows.length} câu hỏi vào ngân hàng khối ${selectedGrade}.`);
+  }
+
+  async function deleteBankQuestion(question: Question) {
+    if (!confirm("Xóa câu hỏi này khỏi danh sách và ngân hàng đã lưu?")) return;
+    setQuestions(prev => prev.filter(q => q.id !== question.id));
+    if (supabase) {
+      const { error } = await supabase.from("question_bank_items").delete().eq("id", question.id);
+      if (error) setNotice("Đã xóa trên màn hình nhưng chưa xóa được trên máy chủ: " + error.message);
+      else setNotice("Đã xóa câu hỏi khỏi ngân hàng.");
+    }
+  }
+
+  function exportMatrixExcel() {
+    const rows = matrixRows.map(row => ({
+      grade: selectedGrade, chapter: row.chapter, unit: row.unit,
+      ...Object.fromEntries(([["MCQ","TNKQ"],["TF","DungSai"],["SHORT","TraLoiNgan"],["ESSAY","TuLuan"]] as const).flatMap(([sec,prefix]) => (["NB","TH","VD"] as const).map(d => [`${prefix}_${d}`, row.counts[sec][d]]))),
+      diem_MCQ: row.pointValues?.MCQ ?? 0.25, diem_TF: row.pointValues?.TF ?? 0.25, diem_SHORT: row.pointValues?.SHORT ?? 0.5, diem_ESSAY: row.pointValues?.ESSAY ?? 0.5
+    }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "Ma_tran");
+    XLSX.writeFile(wb, `Ma_tran_KHTN_khoi_${selectedGrade}.xlsx`);
+  }
+
+  function importMatrixExcel(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]; if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      try {
+        const wb = XLSX.read(ev.target?.result, { type: "array" });
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]) as Record<string, any>[];
+        if (!rows.length) throw new Error("File không có dữ liệu.");
+        const toNum = (v:any) => Math.max(0, Math.floor(Number(v || 0)));
+        const mapped: MatrixRow[] = rows.map((r,i) => {
+          const counts = blankCounts();
+          const aliases: Record<string,string> = { MCQ:"TNKQ", TF:"DungSai", SHORT:"TraLoiNgan", ESSAY:"TuLuan" };
+          (Object.keys(aliases) as Section[]).forEach(sec => (["NB","TH","VD"] as const).forEach(d => {
+            const candidates = [`${aliases[sec]}_${d}`, `${sec}_${d}`, `${sec}${d}`, `${sec}_${d.toLowerCase()}`];
+            const key = candidates.find(k => r[k] !== undefined);
+            if (key) counts[sec][d] = toNum(r[key]);
+          }));
+          return { id: `mx-${Date.now()}-${i}`, chapter: String(r.chapter || r.Chuong || r["Chủ đề/Chương"] || "Chủ đề chung"), unit: String(r.unit || r.Bai || r["Nội dung/đơn vị kiến thức"] || ""), counts, pointValues: { MCQ:Number(r.diem_MCQ ?? 0.25), TF:Number(r.diem_TF ?? 0.25), SHORT:Number(r.diem_SHORT ?? 0.5), ESSAY:Number(r.diem_ESSAY ?? 0.5) } };
+        });
+        const gradeFromFile = String(rows[0].grade || selectedGrade);
+        if (["6","7","8","9","10","11","12"].includes(gradeFromFile)) {
+          setSelectedGrade(gradeFromFile);
+          void loadQuestionBank(gradeFromFile);
+          void loadSavedMatrices(gradeFromFile);
+        }
+        setMatrixRows(mapped);
+        setMatrixTitle(file.name.replace(/\.xlsx?$/i, ""));
+        setNotice(`Đã nhập ${mapped.length} dòng ma trận từ ${file.name}. Kiểm tra lại trước khi lưu.`);
+      } catch (err:any) { setNotice("Không đọc được ma trận Excel: " + (err?.message || "Sai định dạng.")); }
+      e.target.value = "";
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  async function saveMatrixTemplate() {
+    if (!supabase) { setNotice("Chưa cấu hình Supabase để lưu ma trận."); return; }
+    setIsSavingMatrix(true);
+    const id = `MATRIX_${selectedGrade}_${matrixTitle.trim().toLowerCase().replace(/[^a-z0-9]+/g,"_").slice(0,32)}`;
+    const { error } = await supabase.from("assessment_matrices").upsert([{ id, grade:selectedGrade, title:matrixTitle.trim() || `Ma trận khối ${selectedGrade}`, matrix_data:matrixRows, updated_at:new Date().toISOString() }], { onConflict:"id" });
+    setIsSavingMatrix(false);
+    if (error) { setNotice("Không lưu được ma trận: " + error.message); return; }
+    await loadSavedMatrices();
+    setNotice(`Đã lưu ma trận “${matrixTitle}” cho khối ${selectedGrade}.`);
+  }
+
+  async function loadSavedMatrices(gradeValue = selectedGrade) {
+    if (!supabase) return;
+    const { data, error } = await supabase.from("assessment_matrices").select("id,title,grade,matrix_data").eq("grade", gradeValue).order("updated_at", { ascending:false });
+    if (error) { setNotice("Không tải được danh sách ma trận: " + error.message); return; }
+    setSavedMatrices((data || []) as any);
+  }
+
+  function applySavedMatrix(id: string) {
+    const found = savedMatrices.find(m => m.id === id);
+    if (!found) return;
+    setMatrixRows(found.matrix_data || []); setMatrixTitle(found.title);
+    setNotice(`Đã mở ma trận “${found.title}”.`);
+  }
+
   function generateExam() {
     const selected: Question[] = [];
-    (Object.keys(matrix) as Section[]).forEach(sec => {
-      (Object.keys(matrix[sec]) as Difficulty[]).forEach(d => {
-        const n = matrix[sec][d];
-        const pool = questions.filter(q => q.section === sec && q.difficulty === d);
-        selected.push(...shuffle(pool).slice(0, n));
+    const used = new Set<string>();
+    const gradePool = questions.filter(q => String(q.grade) === selectedGrade);
+    const matchRow = (q: Question, row: MatrixRow) => {
+      const topic = String(q.topic || "").toLocaleLowerCase("vi");
+      const searchable = `${q.chapter || ""} ${q.lesson || ""} ${q.topic || ""} ${q.content || ""}`.toLocaleLowerCase("vi");
+      const unit = String(row.unit || "").toLocaleLowerCase("vi");
+      const chapter = String(row.chapter || "").toLocaleLowerCase("vi");
+      if (!unit && !chapter) return true;
+      return (!!unit && (searchable.includes(unit) || (!!topic && unit.includes(topic)))) || (!!chapter && searchable.includes(chapter));
+    };
+    const sourceRows = matrixRows.filter(r => (r.chapter || r.unit) && (["MCQ","TF","SHORT","ESSAY"] as const).some(sec => (["NB","TH","VD"] as const).some(d => Number(r.counts[sec][d] || 0) > 0)));
+    let requestedCells = 0;
+    let selectedCells = 0;
+    if (sourceRows.length) {
+      sourceRows.forEach((row, rowIndex) => {
+        const rowPool = gradePool.filter(q => matchRow(q,row));
+        (["MCQ","SHORT","ESSAY"] as const).forEach(sec => (["NB","TH","VD"] as const).forEach(d => {
+          const n = Number(row.counts[sec][d] || 0);
+          requestedCells += n;
+          if (!n) return;
+          const pool = shuffle(rowPool.filter(q => q.section === sec && q.difficulty === d && !used.has(q.id)));
+          const chosen = pool.slice(0,n);
+          chosen.forEach(q => { selected.push(q); used.add(q.id); selectedCells++; });
+        }));
+        // Trong ma trận chi tiết, các ô Đúng/Sai là số ý nhận định theo mức độ.
+        const remaining: Record<"NB"|"TH"|"VD",number> = { NB:Number(row.counts.TF.NB||0), TH:Number(row.counts.TF.TH||0), VD:Number(row.counts.TF.VD||0) };
+        requestedCells += remaining.NB + remaining.TH + remaining.VD;
+        const tfPool = shuffle(rowPool.filter(q => q.section === "TF" && q.subTfs?.length && !used.has(q.id)));
+        tfPool.forEach(q => {
+          const picked: SubTFItem[] = [];
+          (q.subTfs || []).forEach(item => {
+            if ((item.difficulty === "NB" || item.difficulty === "TH" || item.difficulty === "VD") && remaining[item.difficulty] > 0) { picked.push(item); remaining[item.difficulty]--; }
+          });
+          if (picked.length) {
+            const clone: Question = { ...q, id: `${q.id}_M${rowIndex}_${Date.now().toString(36)}`, subTfs:picked, difficulty:picked[0].difficulty, points:picked.length * 0.25 };
+            selected.push(clone); used.add(q.id); selectedCells += picked.length;
+          }
+        });
       });
-    });
-    const randomized = shuffleExamSections(selected);
-    if (randomized.length === 0) {
-      setNotice("Ma trận chưa chọn câu hỏi hoặc ngân hàng chưa có câu phù hợp.");
-      return;
+    } else {
+      (["MCQ","TF","SHORT","ESSAY"] as Section[]).forEach(sec => (["NB","TH","VD","VDC"] as Difficulty[]).forEach(d => {
+        const n = matrix[sec][d]; requestedCells += n;
+        const pool = shuffle(gradePool.filter(q => q.section === sec && q.difficulty === d && !used.has(q.id)));
+        const chosen = pool.slice(0,n);
+        chosen.forEach(q => { selected.push(q); used.add(q.id); selectedCells++; });
+      }));
     }
-    const requestedCount = (Object.keys(matrix) as Section[]).reduce(
-      (sum, sec) => sum + (Object.keys(matrix[sec]) as Difficulty[]).reduce(
-        (s, d) => s + matrix[sec][d], 0
-      ), 0
-    );
-    setExam(randomized);
-    setAnswers({});
-    setSubmitted(false);
-    setEssayScores({});
-    deadlineRef.current = null;
-    setSeconds(examMinutes * 60);
-    setTab("exam");
-    setNotice(
-      randomized.length < requestedCount
-        ? `Đã tạo ${randomized.length}/${requestedCount} câu. Ngân hàng chưa đủ câu theo ma trận.`
-        : `Đã tạo đề ${randomized.length} câu thành công với thời gian ${examMinutes} phút.`
-    );
+    const randomized = shuffleExamSections(selected);
+    if (randomized.length === 0) { setNotice(`Không tìm thấy câu hỏi phù hợp khối ${selectedGrade} với ma trận. Hãy kiểm tra khối, chủ đề, dạng câu và mức độ.`); return; }
+    setExam(randomized); setAnswers({}); setSubmitted(false); setEssayScores({}); deadlineRef.current = null; setSeconds(examMinutes * 60); setTab("exam");
+    setNotice(selectedCells < requestedCells ? `Đã tạo ${randomized.length} câu / ${selectedCells} ô ma trận trên ${requestedCells} ô yêu cầu cho khối ${selectedGrade}. Còn thiếu ${requestedCells-selectedCells} câu/ý; hãy bổ sung câu hỏi đúng chủ đề và mức độ.` : `Đã tạo ${randomized.length} câu thi cho khối ${selectedGrade}, đáp ứng đủ ${requestedCells} ô ma trận.`);
   }
   async function saveExamEdits() {
     if (!supabase) { setNotice("Chưa cấu hình Supabase."); return; }
@@ -741,9 +885,7 @@ const { error } = await supabase.from("exams").upsert([{
   duration_minutes: examMinutes,
   questions_data: exam,
   matrix_data: matrixRows
-}], {
-  onConflict: "access_code"
-});
+}], { onConflict: "access_code" });
 
     setIsSavingExam(false);
     setNotice(error ? "Không lưu được chỉnh sửa đề: " + error.message : `💾 Đã lưu toàn bộ chỉnh sửa đề ${examCodeId.trim()} thành công.`);
@@ -832,8 +974,8 @@ const { error } = await supabase.from("exams").upsert([{
     if (error) { setNotice("Không tải được kết quả theo lớp: " + error.message); return; }
     if (!data?.length) { setNotice(`Lớp ${className} chưa có bài nộp.`); return; }
     const examIds = Array.from(new Set(data.map((s: any) => String(s.exam_id))));
-    const { data: examRows } = await supabase.from("exams").select("id, topic, title").in("id", examIds);
-    const topicMap = new Map((examRows || []).map((e: any) => [String(e.id), String(e.topic || e.title || "")])) ;
+    const { data: examRows } = await supabase.from("exams").select("access_code, topic, title").in("access_code", examIds);
+    const topicMap = new Map((examRows || []).map((e: any) => [String(e.access_code), String(e.topic || e.title || "")])) ;
     const rows = data.map((s: any, i: number) => ({ STT: i + 1, Mã_đề: s.exam_id, Chủ_đề: topicMap.get(String(s.exam_id)) || "", Họ_tên: s.student_name, Khối: s.grade || "", Lớp: s.student_class, Trường: s.student_school, Điểm_tự_động: Number(s.auto_score || 0), Điểm_tự_luận: Number(s.essay_score || 0), Tổng_điểm: Number(s.final_score ?? s.auto_score ?? 0), Số_lần_thoát: Number(s.exit_count || 0), Thời_gian_nộp: s.submitted_at }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "Kết quả");
@@ -854,13 +996,13 @@ const { error } = await supabase.from("exams").upsert([{
       return;
     }
     const { error } = await supabase.from('exams').upsert([{ 
-      access_code: examCodeId.trim(), 
-      title: "Kiểm tra Khoa học tự nhiên", 
+      access_code: examCodeId.trim(),
+      title: "Kiểm tra Khoa học tự nhiên",
       topic: examTopic.trim() || "Chủ đề kiểm tra",
       duration_minutes: examMinutes,
       questions_data: exam,
       matrix_data: matrixRows
-    }]);
+    }], { onConflict: "access_code" });
     if (error) {
       alert("Lỗi khi lưu đề lên hệ thống: " + error.message);
     } else {
@@ -879,6 +1021,8 @@ const { error } = await supabase.from("exams").upsert([{
         section: "MCQ",
         subject: "Khoa học tự nhiên",
         grade: "7",
+        chapter: "Chủ đề 1. Tốc độ",
+        lesson: "Bài 8. Tốc độ chuyển động",
         topic: "Tốc độ chuyển động",
         difficulty: "NB",
         content: "Đại lượng cho biết mức độ nhanh hay chậm của chuyển động là gì?",
@@ -897,6 +1041,8 @@ const { error } = await supabase.from("exams").upsert([{
         section: "TF",
         subject: "Khoa học tự nhiên",
         grade: "7",
+        chapter: "Chủ đề Ánh sáng",
+        lesson: "Bài về ánh sáng",
         topic: "Ánh sáng",
         difficulty: "TH",
         content: "Các nhận định về hiện tượng phản xạ ánh sáng:",
@@ -919,6 +1065,8 @@ const { error } = await supabase.from("exams").upsert([{
         section: "SHORT",
         subject: "Khoa học tự nhiên",
         grade: "7",
+        chapter: "Chủ đề Âm thanh",
+        lesson: "Bài về âm thanh",
         topic: "Âm thanh",
         difficulty: "VD",
         content: "Một nguồn âm dao động thực hiện 600 dao động trong 20 giây. Tần số dao động là (Hz):",
@@ -931,6 +1079,8 @@ const { error } = await supabase.from("exams").upsert([{
         section: "ESSAY",
         subject: "Khoa học tự nhiên",
         grade: "7",
+        chapter: "Chủ đề Sinh học",
+        lesson: "Bài trao đổi chất",
         topic: "Trao đổi chất",
         difficulty: "VD",
         content: "Giải thích vai trò của quá trình quang hợp đối với sự sống trên Trái Đất?",
@@ -957,8 +1107,10 @@ const { error } = await supabase.from("exams").upsert([{
           rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
         }
         const parsed = rows.map(parseRow).filter(q => q.content);
-        setQuestions(parsed);
-        setNotice(`Đã cập nhật ${parsed.length} câu hỏi từ ${file.name}.`);
+        const gradeCounts = Array.from(new Set(parsed.map(q => String(q.grade))));
+        if (gradeCounts.length === 1 && ["6","7","8","9","10","11","12"].includes(gradeCounts[0])) setSelectedGrade(gradeCounts[0]);
+        setQuestions(prev => [...parsed, ...prev.filter(old => !parsed.some(incoming => incoming.id === old.id))]);
+        setNotice(`Đã nhập và gộp ${parsed.length} câu hỏi từ ${file.name}. Bấm “Lưu ngân hàng lên Supabase” để lưu lâu dài.`);
       } catch { 
         setNotice("Không đọc được file. Hãy kiểm tra định dạng mẫu."); 
       }
@@ -1149,6 +1301,9 @@ const exportSubmissionsExcel = () => {
                 <div className="panel-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px", flexWrap: "wrap", gap: "10px" }}>
                   <div><h2 style={{ fontSize: "20px", margin: 0, color: "#0f766e" }}>Ngân hàng câu hỏi KHTN</h2><p style={{ color: "#64748b", margin: 0, fontSize: "13px" }}>Hỗ trợ đầy đủ 4 dạng: Trắc nghiệm, Đúng/Sai, Trả lời ngắn, Tự luận kèm file mẫu chuẩn.</p></div>
                   <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                    <select value={selectedGrade} onChange={e => { const g=e.target.value; setSelectedGrade(g); void loadQuestionBank(g); void loadSavedMatrices(g); }} style={{ padding:"9px 10px", border:"1px solid #99f6e4", borderRadius:8, fontWeight:700, color:"#0f766e" }}>{["6","7","8","9","10","11","12"].map(g=><option key={g} value={g}>Khối {g}</option>)}</select>
+                    <button onClick={() => loadQuestionBank(selectedGrade)} disabled={isLoadingBank} style={{ background: "#475569", color: "#fff", border: "none", padding: "10px 14px", borderRadius: "8px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}>{isLoadingBank ? "Đang tải..." : "☁️ Tải ngân hàng"}</button>
+                    <button onClick={saveQuestionBank} disabled={isSavingBank} style={{ background: "#0369a1", color: "#fff", border: "none", padding: "10px 14px", borderRadius: "8px", cursor: "pointer", fontSize: "13px", fontWeight: "700" }}>{isSavingBank ? "Đang lưu..." : "💾 Lưu ngân hàng lên Supabase"}</button>
                     <button onClick={downloadExcelTemplate} style={{ background: "#059669", color: "#fff", border: "none", padding: "10px 14px", borderRadius: "8px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}>📥 Tải file mẫu 4 dạng đề</button>
                     <label style={{ background: "#0d9488", color: "#fff", padding: "10px 16px", borderRadius: "8px", cursor: "pointer", fontSize: "13px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px" }}>📤 Nhập file Excel/JSON
                       <input hidden type="file" accept=".xlsx,.csv,.json" onChange={importFile} />
@@ -1158,8 +1313,10 @@ const exportSubmissionsExcel = () => {
                         id: "KHTN_" + Date.now(),
                         section: "MCQ",
                         subject: "Khoa học tự nhiên",
-                        grade: "7",
+                        grade: selectedGrade,
                         topic: "Chủ đề mới",
+                        chapter: "",
+                        lesson: "",
                         difficulty: "TH",
                         content: "Nội dung câu hỏi mới...",
                         options: [{ key: "A", text: "Đáp án A" }, { key: "B", text: "Đáp án B" }, { key: "C", text: "Đáp án C" }, { key: "D", text: "Đáp án D" }],
@@ -1169,6 +1326,11 @@ const exportSubmissionsExcel = () => {
                       setQuestions(prev => [newQ, ...prev]);
                     }}>➕ Thêm câu mới</button>
                   </div>
+                </div>
+                <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",marginBottom:12,background:"#f0fdfa",padding:10,borderRadius:8}}>
+                  <b style={{color:"#0f766e"}}>Khối {selectedGrade}</b>
+                  <input value={bankSearch} onChange={e=>setBankSearch(e.target.value)} placeholder="Tìm nội dung, chủ đề, mã câu..." style={{flex:1,minWidth:220,padding:9,border:"1px solid #cbd5e1",borderRadius:7}} />
+                  <span style={{fontSize:12,color:"#475569"}}>Hiển thị {questions.filter(q=>String(q.grade)===selectedGrade && (!bankSearch || `${q.id} ${q.content} ${q.topic}`.toLowerCase().includes(bankSearch.toLowerCase()))).length} câu</span>
                 </div>
                 <div style={{ overflowX: "auto" }}>
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
@@ -1183,10 +1345,10 @@ const exportSubmissionsExcel = () => {
                       </tr>
                     </thead>
                     <tbody>
-                      {questions.map((q, index) => (
+                      {questions.filter(q => String(q.grade) === selectedGrade && (!bankSearch || `${q.id} ${q.content} ${q.topic}`.toLowerCase().includes(bankSearch.toLowerCase()))).map((q, index) => (
                         <tr key={q.id || index}>
                           <td style={{ padding: "10px", border: "1px solid #cbd5e1" }}><b>{q.id}</b></td>
-                          <td style={{ padding: "10px", border: "1px solid #cbd5e1" }}>{sectionLabel[q.section]}</td>
+                          <td style={{ padding: "10px", border: "1px solid #cbd5e1" }}>{sectionLabel[q.section]}<div style={{fontSize:11,color:"#64748b"}}>{q.lesson || q.topic}</div></td>
                           <td style={{ padding: "10px", border: "1px solid #cbd5e1" }}>{q.content}</td>
                           <td style={{ padding: "10px", border: "1px solid #cbd5e1" }}><b>{q.points}đ</b></td>
                           <td style={{ padding: "10px", border: "1px solid #cbd5e1" }}>
@@ -1198,7 +1360,7 @@ const exportSubmissionsExcel = () => {
                             </div>
                           </td>
                           <td style={{ padding: "10px", border: "1px solid #cbd5e1" }}>
-                            <button style={{ background: "#fee2e2", color: "#991b1b", border: "none", padding: "6px 10px", borderRadius: "6px", cursor: "pointer" }} onClick={() => { if (confirm("Xóa câu này?")) setQuestions(prev => prev.filter((_, i) => i !== index)); }}>🗑️ Xóa</button>
+                            <button style={{ background: "#fee2e2", color: "#991b1b", border: "none", padding: "6px 10px", borderRadius: "6px", cursor: "pointer" }} onClick={() => deleteBankQuestion(q)}>🗑️ Xóa</button>
                           </td>
                         </tr>
                       ))}
@@ -1344,7 +1506,7 @@ const exportSubmissionsExcel = () => {
             {tab === "matrix" && (
               <div>
                 <div className="panel-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px", flexWrap: "wrap", gap: "10px" }}>
-                  <div><h2 style={{ fontSize: "20px", margin: 0, color: "#0f766e" }}>Ma trận & Tạo đề</h2><p style={{ color: "#64748b", margin: 0, fontSize: "13px" }}>Cấu hình số lượng câu hỏi, phân mức độ nhận thức, mã đề và thời gian bài thi.</p></div>
+                  <div><h2 style={{ fontSize: "20px", margin: 0, color: "#0f766e" }}>Ma trận & Tạo đề</h2><p style={{ color: "#64748b", margin: 0, fontSize: "13px" }}>Chọn khối lớp, cấu hình ma trận, lấy câu hỏi đúng chủ đề/mức độ từ ngân hàng và tạo đề.</p></div>
                   <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", background: "#f0fdf4", padding: "6px 12px", borderRadius: "8px", border: "1px solid #5eead4" }}>
                       <span style={{ fontSize: "13px", fontWeight: "700", color: "#0f766e" }}>🏷️ Mã đề:</span>
@@ -1383,6 +1545,13 @@ const exportSubmissionsExcel = () => {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                     <div><h3 style={{ margin: 0, color: "#0f766e", fontSize: "16px" }}>Ma trận theo mẫu đính kèm</h3>
                     <p style={{ margin: "4px 0", fontSize: "12px", color: "#475569" }}>Chương → Nội dung/đơn vị kiến thức → TNKQ (nhiều lựa chọn, đúng-sai, trả lời ngắn) → Tự luận; mức độ Biết, Hiểu, Vận dụng.</p></div>
+                    <select value={selectedGrade} onChange={e=>{const g=e.target.value;setSelectedGrade(g);void loadQuestionBank(g);void loadSavedMatrices(g);}} style={{padding:"8px",border:"1px solid #99f6e4",borderRadius:7,fontWeight:700}}>{["6","7","8","9","10","11","12"].map(g=><option key={g} value={g}>Khối {g}</option>)}</select>
+                    <input value={matrixTitle} onChange={e=>setMatrixTitle(e.target.value)} placeholder="Tên ma trận" style={{padding:"8px",border:"1px solid #cbd5e1",borderRadius:7,width:160}} />
+                    <label style={{background:"#2563eb",color:"white",padding:"8px 10px",borderRadius:7,cursor:"pointer",fontSize:12,fontWeight:700}}>📥 Nhập Excel<input hidden type="file" accept=".xlsx,.xls,.csv" onChange={importMatrixExcel}/></label>
+                    <button onClick={exportMatrixExcel} style={{background:"#059669",color:"white",border:0,borderRadius:7,padding:"8px 10px",fontWeight:700,cursor:"pointer"}}>📤 Xuất Excel</button>
+                    <button onClick={saveMatrixTemplate} disabled={isSavingMatrix} style={{background:"#0369a1",color:"white",border:0,borderRadius:7,padding:"8px 10px",fontWeight:700,cursor:"pointer"}}>{isSavingMatrix?"Đang lưu...":"💾 Lưu ma trận"}</button>
+                    <button onClick={loadSavedMatrices} style={{background:"#475569",color:"white",border:0,borderRadius:7,padding:"8px 10px",fontWeight:700,cursor:"pointer"}}>☁️ Tải ma trận</button>
+                    <select defaultValue="" onChange={e=>applySavedMatrix(e.target.value)} style={{padding:"8px",border:"1px solid #cbd5e1",borderRadius:7,maxWidth:190}}><option value="">Chọn ma trận đã lưu</option>{savedMatrices.map(m=><option key={m.id} value={m.id}>{m.title} (khối {m.grade})</option>)}</select>
                     <button onClick={() => setMatrixRows(rows => [...rows, { id: `row-${Date.now()}`, chapter: "", unit: "", counts: blankCounts(), pointValues: { MCQ: 0.25, TF: 0.25, SHORT: 0.5, ESSAY: 0.5 } }])} style={{ background: "#0f766e", color: "#fff", border: 0, borderRadius: "7px", padding: "8px 12px", fontWeight: 700, cursor: "pointer" }}>+ Thêm dòng kiến thức</button>
                   </div>
                   <div style={{ overflowX: "auto", marginTop: "10px" }}>
