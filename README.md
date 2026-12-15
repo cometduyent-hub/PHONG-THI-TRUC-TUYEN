@@ -140,3 +140,44 @@ Nếu bước 1 và 2 đã được thực hiện trước đây thì chỉ cầ
 
 - Route AI chính đặt mặc định `GEMINI_MODEL=gemini-3.8-flash`; có thể đổi model bằng biến môi trường Vercel nếu tài khoản/project có quyền truy cập model đó. Google hiện liệt kê Gemini 3.8 Flash là model ổn định và khuyến nghị dùng cho dự án mới.
 - Để hạn chế rủi ro khi thay đổi đồng thời nhiều thành phần đang chạy, V2 giữ nguyên SDK `@google/generative-ai` và luồng `generateContent` hiện tại. Google đã giới thiệu Interactions API làm giao diện mặc định mới từ tháng 6/2026 và xem `generateContent` là giao diện legacy; nên lên kế hoạch chuyển SDK/API thành một đợt riêng sau khi kiểm thử đầy đủ luồng tài liệu PDF/ảnh và đầu ra JSON. V2 không tuyên bố đã hoàn tất việc chuyển API này.
+
+
+## 9. AI đa nhà cung cấp – V2.1
+
+Trang **AI Tạo đề thông minh** hỗ trợ chọn nhà cung cấp và model:
+
+- **Google Gemini** – giữ khả năng gửi trực tiếp PDF/ảnh (PDF, PNG, JPG, WEBP) tới Gemini.
+- **OpenAI / ChatGPT** – gọi Responses API phía máy chủ, yêu cầu đầu ra JSON.
+- **Anthropic / Claude** – gọi Messages API phía máy chủ.
+- **OpenRouter** – gọi Chat Completions API, cho phép chọn model theo model ID của OpenRouter.
+
+### Cấu hình Vercel
+
+Vào Project → Settings → Environment Variables. Chỉ thêm khóa của nhà cung cấp mà giáo viên muốn dùng:
+
+| Nhà cung cấp | Environment Variable |
+|---|---|
+| Gemini | `GEMINI_API_KEY` |
+| OpenAI | `OPENAI_API_KEY` |
+| Claude | `ANTHROPIC_API_KEY` |
+| OpenRouter | `OPENROUTER_API_KEY` |
+
+Không tạo biến có tiền tố `NEXT_PUBLIC_` cho các API key. Sau khi thêm/sửa biến môi trường, cần Redeploy.
+
+### Model ID
+
+Model mặc định được điền trong giao diện nhưng giáo viên có thể thay đổi bằng model ID được cấp quyền trong tài khoản API. Model ID và quyền truy cập có thể khác nhau theo tài khoản, khu vực và thời điểm; nếu API trả lỗi model không tồn tại/không có quyền, hãy kiểm tra model ID tại trang quản lý chính thức của nhà cung cấp.
+
+### Giới hạn tài liệu
+
+- Gemini nhận PDF và ảnh trực tiếp trong giới hạn 15 MB.
+- OpenAI, Claude và OpenRouter ở phiên bản này nhận nội dung văn bản đã trích xuất từ tài liệu. Với tệp PDF/ảnh chưa có văn bản trích xuất, hãy chuyển sang Gemini hoặc dán nội dung tài liệu vào ô tham khảo.
+- Các nhà cung cấp được gọi từ API route server-side. API key không được gửi về trình duyệt.
+- Đầu ra AI luôn cần giáo viên kiểm tra nội dung, đáp án, điểm số và mức độ trước khi đưa vào ngân hàng hoặc phát hành đề.
+
+### API và tương thích
+
+- API route: `app/api/ai/generate/route.ts`.
+- Không cần cài thêm package mới; các nhà cung cấp ngoài Gemini dùng `fetch` trực tiếp.
+- Gemini tiếp tục dùng SDK `@google/generative-ai`/GenerateContent đang có trong dự án để giảm thay đổi dependency. Google hiện vẫn hỗ trợ GenerateContent song song với Interactions API.
+- OpenAI dùng Responses API và JSON mode; đầu ra được parse/kiểm tra JSON ở máy chủ. JSON mode không thay thế việc giáo viên thẩm định nội dung và quy tắc ma trận.

@@ -306,6 +306,8 @@ export default function PhysicsArena() {
   
   // AI Question Generation States
   const [aiTopic, setAiTopic] = useState("Trao đổi chất và chuyển hóa năng lượng ở sinh vật");
+  const [aiProvider, setAiProvider] = useState("gemini");
+  const [aiModel, setAiModel] = useState("gemini-3.8-flash");
   const [aiGrade, setAiGrade] = useState("7");
   const [aiSection, setAiSection] = useState<Section>("MCQ");
   const [aiCount, setAiCount] = useState<number>(3);
@@ -551,18 +553,24 @@ export default function PhysicsArena() {
       setNotice("Vui lòng tải tài liệu lên hoặc nhập nội dung tài liệu trước khi yêu cầu AI tạo câu hỏi.");
       return;
     }
+    if (aiProvider !== "gemini" && aiDocumentFile && !aiDocumentText.trim()) {
+      setNotice("Nhà cung cấp đã chọn cần văn bản có thể đọc. Hãy dán nội dung tài liệu hoặc chọn Gemini để gửi PDF/ảnh trực tiếp.");
+      return;
+    }
 
     setIsGeneratingAi(true);
     setAiGeneratedQuestions([]);
     try {
       const form = new FormData();
+      form.append("provider", aiProvider);
+      form.append("model", aiModel.trim());
       form.append("topic", aiTopic.trim());
       form.append("grade", aiGrade);
       form.append("section", aiSection);
       form.append("count", String(aiCount));
       form.append("documentName", aiDocumentName);
       if (aiDocumentText) form.append("documentText", aiDocumentText);
-      if (aiDocumentFile) form.append("file", aiDocumentFile, aiDocumentFile.name);
+      if (aiDocumentFile && aiProvider === "gemini") form.append("file", aiDocumentFile, aiDocumentFile.name);
 
       const response = await fetch("/api/ai/generate", { method: "POST", body: form });
       const result = await response.json().catch(() => ({}));
@@ -605,6 +613,10 @@ export default function PhysicsArena() {
       setNotice("Vui lòng nhập chủ đề kiểm tra trước khi tạo đề bằng AI.");
       return;
     }
+    if (aiProvider !== "gemini" && aiDocumentFile && !aiDocumentText.trim()) {
+      setNotice("Nhà cung cấp đã chọn cần văn bản có thể đọc. Hãy dán nội dung tài liệu hoặc chọn Gemini để gửi PDF/ảnh trực tiếp.");
+      return;
+    }
 
     const rowTotal = matrixRows.reduce((sum, row) => sum + (["MCQ", "TF", "SHORT", "ESSAY"] as const).reduce(
       (subtotal, sec) => subtotal + (["NB", "TH", "VD"] as const).reduce((n, d) => n + Math.max(0, Number(row.counts[sec][d] || 0)), 0), 0
@@ -627,14 +639,16 @@ export default function PhysicsArena() {
     setAiGeneratedQuestions([]);
     try {
       const form = new FormData();
+      form.append("provider", aiProvider);
+      form.append("model", aiModel.trim());
       form.append("mode", "exam");
       form.append("topic", (examTopic.trim() || aiTopic.trim()));
-      form.append("grade", aiGrade);
+      form.append("grade", selectedGrade);
       form.append("matrix", JSON.stringify(matrix));
       form.append("matrixRows", JSON.stringify(matrixRows));
       if (aiDocumentName) form.append("documentName", aiDocumentName);
       if (aiDocumentText) form.append("documentText", aiDocumentText);
-      if (aiDocumentFile) form.append("file", aiDocumentFile, aiDocumentFile.name);
+      if (aiDocumentFile && aiProvider === "gemini") form.append("file", aiDocumentFile, aiDocumentFile.name);
 
       const response = await fetch("/api/ai/generate", { method: "POST", body: form });
       const result = await response.json().catch(() => ({}));
@@ -647,7 +661,7 @@ export default function PhysicsArena() {
         id: `AI_EXAM_${Date.now()}_${index + 1}`,
         section: q.section as Section,
         subject: q.subject || "Khoa học tự nhiên",
-        grade: String(q.grade || aiGrade),
+        grade: String(q.grade || selectedGrade),
         topic: q.topic || examTopic || aiTopic,
         difficulty: (q.difficulty || "TH") as Difficulty,
         content: String(q.content || ""),
@@ -1377,6 +1391,31 @@ const exportSubmissionsExcel = () => {
                   <h2 style={{ fontSize: "20px", margin: 0, color: "#0f766e" }}>🤖 AI Tạo đề thông minh từ ứng dụng giáo viên</h2>
                   <p style={{ color: "#64748b", margin: "4px 0 0 0", fontSize: "13px" }}>Hệ thống trợ lý AI sẽ tự động biên soạn câu hỏi chuẩn xác bám sát chương trình KHTN dựa theo chủ đề bạn yêu cầu.</p>
                 </div>
+                <div style={{ background: "#f0fdfa", padding: "16px", borderRadius: "10px", border: "1px solid #99f6e4", marginBottom: "16px" }}>
+                  <div style={{ fontSize: "14px", fontWeight: "800", color: "#115e59", marginBottom: "10px" }}>🔌 Nhà cung cấp AI & mô hình</div>
+                  <div style={{ display: "grid", gridTemplateColumns: "minmax(180px, 1fr) minmax(220px, 1.4fr)", gap: "12px" }}>
+                    <div>
+                      <label style={{ fontSize: "12px", fontWeight: "700", display: "block", marginBottom: "6px" }}>Nhà cung cấp</label>
+                      <select value={aiProvider} onChange={e => {
+                        const provider = e.target.value;
+                        setAiProvider(provider);
+                        setAiModel(provider === "gemini" ? "gemini-3.8-flash" : provider === "openai" ? "gpt-6.3-astra" : provider === "anthropic" ? "claude-sonnet-5" : "openai/gpt-6.3-astra");
+                      }} style={{ width: "100%", padding: "10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#fff" }}>
+                        <option value="gemini">Google Gemini</option>
+                        <option value="openai">OpenAI – ChatGPT</option>
+                        <option value="anthropic">Anthropic – Claude</option>
+                        <option value="openrouter">OpenRouter – đa mô hình</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ fontSize: "12px", fontWeight: "700", display: "block", marginBottom: "6px" }}>Model (có thể thay đổi)</label>
+                      <input value={aiModel} onChange={e => setAiModel(e.target.value)} placeholder="Nhập model ID theo tài khoản API" style={{ width: "100%", padding: "10px", borderRadius: "6px", border: "1px solid #cbd5e1" }} />
+                    </div>
+                  </div>
+                  <div style={{ color: "#475569", fontSize: "11px", marginTop: "9px", lineHeight: 1.5 }}>
+                    API key được cấu hình riêng trên Vercel Environment Variables, không nhập hoặc lưu khóa tại trình duyệt. Gemini hỗ trợ PDF/ảnh trực tiếp; các nhà cung cấp khác dùng văn bản đã trích xuất từ tài liệu.
+                  </div>
+                </div>
                 <div style={{ background: "#f8fafc", padding: "16px", borderRadius: "10px", border: "1px solid #cbd5e1", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px", marginBottom: "20px" }}>
                   <div>
                     <label style={{ fontSize: "12px", fontWeight: "700", color: "#0f766e", display: "block", marginBottom: "6px" }}>Chủ đề / Nội dung bài học:</label>
@@ -1399,6 +1438,9 @@ const exportSubmissionsExcel = () => {
                       <option value="7">Lớp 7</option>
                       <option value="8">Lớp 8</option>
                       <option value="9">Lớp 9</option>
+                      <option value="10">Lớp 10</option>
+                      <option value="11">Lớp 11</option>
+                      <option value="12">Lớp 12</option>
                     </select>
                   </div>
                   <div>
