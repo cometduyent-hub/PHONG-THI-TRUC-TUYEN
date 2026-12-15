@@ -22,3 +22,8 @@
 5. Vào Ngân hàng câu hỏi, chọn từng khối, nhập dữ liệu và nhấn lưu. Sau đó tải lại để xác nhận dữ liệu thực sự nằm trên Supabase.
 
 Không có tệp `.env.local` hoặc khóa bí mật trong ZIP bàn giao.
+
+## V2.0.1 – hotfix lỗi TypeScript khi deploy Vercel
+- Sửa nút “Tải ma trận”: không truyền trực tiếp `loadSavedMatrices` (hàm nhận `gradeValue?: string`) vào `onClick` (React truyền `MouseEvent`).
+- Nút hiện gọi `loadSavedMatrices(selectedGrade)` thông qua callback không tham số, bảo đảm tải ma trận đúng khối đang chọn và khớp kiểu `MouseEventHandler`.
+- Đây là bản vá trực tiếp cho lỗi tại `components/PhysicsArena.tsx:1553` trong Build Logs.
