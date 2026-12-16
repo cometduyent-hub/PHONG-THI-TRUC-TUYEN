@@ -181,3 +181,9 @@ Model mặc định được điền trong giao diện nhưng giáo viên có th
 - Không cần cài thêm package mới; các nhà cung cấp ngoài Gemini dùng `fetch` trực tiếp.
 - Gemini tiếp tục dùng SDK `@google/generative-ai`/GenerateContent đang có trong dự án để giảm thay đổi dependency. Google hiện vẫn hỗ trợ GenerateContent song song với Interactions API.
 - OpenAI dùng Responses API và JSON mode; đầu ra được parse/kiểm tra JSON ở máy chủ. JSON mode không thay thế việc giáo viên thẩm định nội dung và quy tắc ma trận.
+
+## Nâng cấp V2.2 – AI phản biện đề độc lập
+
+V2.2 bổ sung chế độ `mode=review` trong API AI và giao diện phản biện độc lập. Giáo viên có thể dùng nhà cung cấp/mô hình khác với AI biên soạn để rà soát đáp án, độ rõ nghĩa, độ phù hợp ma trận, mức độ, điểm số, lỗi dữ kiện và trùng lặp. Ứng dụng cũng kiểm tra cấu trúc câu hỏi trước khi gửi phản biện. Xem `AI_EXAM_REVIEW_V2.2.md`.
+
+Không có migration SQL mới. Các API key tiếp tục được cấu hình ở Vercel Environment Variables phía máy chủ.

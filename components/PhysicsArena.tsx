@@ -312,6 +312,10 @@ export default function PhysicsArena() {
   const [aiSection, setAiSection] = useState<Section>("MCQ");
   const [aiCount, setAiCount] = useState<number>(3);
   const [aiGeneratedQuestions, setAiGeneratedQuestions] = useState<Question[]>([]);
+  const [aiReviewProvider, setAiReviewProvider] = useState("openai");
+  const [aiReviewModel, setAiReviewModel] = useState("gpt-6.3-astra");
+  const [aiReviewResult, setAiReviewResult] = useState<any>(null);
+  const [isReviewingAi, setIsReviewingAi] = useState(false);
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   // AI document upload additions
   const [aiDocumentName, setAiDocumentName] = useState("");
@@ -560,6 +564,7 @@ export default function PhysicsArena() {
 
     setIsGeneratingAi(true);
     setAiGeneratedQuestions([]);
+    setAiReviewResult(null);
     try {
       const form = new FormData();
       form.append("provider", aiProvider);
@@ -637,6 +642,7 @@ export default function PhysicsArena() {
 
     setIsGeneratingAi(true);
     setAiGeneratedQuestions([]);
+    setAiReviewResult(null);
     try {
       const form = new FormData();
       form.append("provider", aiProvider);
@@ -692,6 +698,37 @@ export default function PhysicsArena() {
     } finally {
       setIsGeneratingAi(false);
     }
+  }
+
+  async function handleAIReview(questionsToReview: Question[] = (aiGeneratedQuestions.length ? aiGeneratedQuestions : exam)) {
+    if (!questionsToReview.length) { setNotice("Chưa có câu hỏi để phản biện."); return; }
+    setIsReviewingAi(true); setAiReviewResult(null);
+    try {
+      const form = new FormData();
+      form.append("mode", "review");
+      form.append("provider", aiReviewProvider);
+      form.append("model", aiReviewModel.trim());
+      form.append("grade", aiGrade);
+      form.append("topic", aiTopic || examTopic);
+      form.append("documentText", aiDocumentText.slice(0, 80000));
+      form.append("questions", JSON.stringify(questionsToReview));
+      const preflightIssues: string[] = [];
+      questionsToReview.forEach((q, i) => {
+        if (!q.content?.trim()) preflightIssues.push(`Câu ${i + 1}: thiếu nội dung.`);
+        if (!["MCQ", "TF", "SHORT", "ESSAY"].includes(q.section)) preflightIssues.push(`Câu ${i + 1}: dạng câu không hợp lệ.`);
+        if (q.section === "MCQ" && (!q.options || q.options.length !== 4 || !q.options.some(o => o.key === q.correctOption))) preflightIssues.push(`Câu ${i + 1}: MCQ cần đủ 4 lựa chọn và đáp án đúng hợp lệ.`);
+        if (q.section === "TF" && (!q.subTfs || q.subTfs.length < 2 || q.subTfs.length > 4)) preflightIssues.push(`Câu ${i + 1}: Đúng/Sai cần từ 2 đến 4 ý.`);
+        if (!(Number(q.points) > 0)) preflightIssues.push(`Câu ${i + 1}: điểm số chưa hợp lệ.`);
+      });
+      const response = await fetch("/api/ai/generate", { method: "POST", body: form });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result?.error || `Phản biện lỗi HTTP ${response.status}.`);
+      setAiReviewResult({ ...(result.review || {}), preflightIssues });
+      setTab("ai_gen");
+      setNotice("AI phản biện đã hoàn tất. Đây là báo cáo tham khảo; giáo viên cần kiểm tra các nhận xét trước khi duyệt đề.");
+    } catch (error: any) {
+      setNotice(`Không thể phản biện đề: ${error?.message || "Lỗi không xác định."}`);
+    } finally { setIsReviewingAi(false); }
   }
 
   async function handleStudentLookup() {
@@ -1399,7 +1436,7 @@ const exportSubmissionsExcel = () => {
                       <select value={aiProvider} onChange={e => {
                         const provider = e.target.value;
                         setAiProvider(provider);
-                        setAiModel(provider === "gemini" ? "gemini-3.8-flash" : provider === "openai" ? "gpt-6.3-astra" : provider === "anthropic" ? "claude-sonnet-5" : "openai/gpt-6.3-astra");
+                        setAiModel(provider === "gemini" ? "gemini-3.8-flash" : provider === "openai" ? "gpt-6.3-astra" : provider === "anthropic" ? "claude-sonnet-5-5" : "openai/gpt-6.3-astra");
                       }} style={{ width: "100%", padding: "10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#fff" }}>
                         <option value="gemini">Google Gemini</option>
                         <option value="openai">OpenAI – ChatGPT</option>
@@ -1518,6 +1555,27 @@ const exportSubmissionsExcel = () => {
                   )}
                 </div>
 
+                {(aiGeneratedQuestions.length > 0 || aiReviewResult) && (
+                  <div style={{ background: "#fff7ed", border: "1px solid #fdba74", borderRadius: "10px", padding: "14px", marginBottom: "16px" }}>
+                    <h3 style={{ margin: "0 0 8px", color: "#9a3412", fontSize: "15px" }}>🧪 AI phản biện độc lập</h3>
+                    <p style={{ margin: "0 0 10px", color: "#7c2d12", fontSize: "12px" }}>Chọn một mô hình khác với mô hình tạo câu hỏi để kiểm tra đáp án, kiến thức, cách diễn đạt, độ phù hợp khối lớp và lỗi trùng lặp. AI chỉ đưa nhận xét, không tự sửa đề.</p>
+                    <div style={{ display: "grid", gridTemplateColumns: "minmax(160px,1fr) minmax(180px,1.3fr)", gap: "10px", marginBottom: "10px" }}>
+                      <select value={aiReviewProvider} onChange={e => { const v=e.target.value; setAiReviewProvider(v); setAiReviewModel(v === "gemini" ? "gemini-3.8-flash" : v === "openai" ? "gpt-6.3-astra" : v === "anthropic" ? "claude-sonnet-5-5" : "openai/gpt-6.3-astra"); }} style={{ padding: "9px", border: "1px solid #fdba74", borderRadius: "6px" }}>
+                        <option value="openai">OpenAI – ChatGPT</option><option value="gemini">Google Gemini</option><option value="anthropic">Anthropic – Claude</option><option value="openrouter">OpenRouter</option>
+                      </select>
+                      <input value={aiReviewModel} onChange={e=>setAiReviewModel(e.target.value)} placeholder="Model phản biện" style={{ padding: "9px", border: "1px solid #fdba74", borderRadius: "6px" }} />
+                    </div>
+                    <button type="button" onClick={() => void handleAIReview()} disabled={isReviewingAi} style={{ background: "#c2410c", color: "white", border: 0, borderRadius: "7px", padding: "10px 15px", fontWeight: 700, cursor: "pointer" }}>{isReviewingAi ? "⏳ Đang phản biện..." : "🔍 Chạy phản biện độc lập"}</button>
+                    {aiReviewResult && <div style={{ marginTop: "12px", padding: "12px", borderRadius: "8px", background: "white", border: "1px solid #fed7aa" }}>
+                      <div style={{ fontWeight: 800, color: "#9a3412", marginBottom: "6px" }}>Kết luận: {aiReviewResult.overall || "Cần giáo viên xem xét"} · Điểm tham khảo: {aiReviewResult.score ?? "—"}/100</div>
+                      <p style={{ fontSize: "13px", margin: "4px 0 10px" }}>{aiReviewResult.summary}</p>
+                      {(aiReviewResult.preflightIssues || []).length > 0 && <div style={{ background: "#fef2f2", padding: "8px", borderRadius: "6px", marginBottom: "8px", fontSize: "12px" }}><b>Kiểm tra cấu trúc tự động:</b>{aiReviewResult.preflightIssues.map((x: string, i: number) => <div key={i}>• {x}</div>)}</div>}
+                      {(aiReviewResult.issues || []).map((issue: any, i: number) => <div key={i} style={{ borderTop: "1px solid #ffedd5", padding: "8px 0", fontSize: "12px" }}><b>{String(issue.severity || "check").toUpperCase()} · Câu {issue.questionIndex || "—"} · {issue.category || "Nhận xét"}</b><div>{issue.finding}</div><div style={{ color: "#9a3412" }}>Đề xuất: {issue.recommendation}</div></div>)}
+                      <div style={{ fontSize: "11px", color: "#7c2d12", marginTop: "8px" }}>Báo cáo AI không thay thế thẩm định chuyên môn của giáo viên. Không phát hành đề chỉ dựa trên điểm AI.</div>
+                    </div>}
+                  </div>
+                )}
+
                 {aiGeneratedQuestions.length > 0 && (
                   <div>
                     <h3 style={{ fontSize: "15px", color: "#0f766e", marginBottom: "12px" }}>Kết quả AI vừa biên soạn ({aiGeneratedQuestions.length} câu):</h3>
@@ -1574,6 +1632,7 @@ const exportSubmissionsExcel = () => {
                     <button onClick={handleAIFullExam} disabled={isGeneratingAi} style={{ background: "#7c3aed", color: "#fff", border: "none", padding: "10px 16px", borderRadius: "8px", fontWeight: "700", cursor: isGeneratingAi ? "wait" : "pointer", opacity: isGeneratingAi ? 0.7 : 1 }}>
                       {isGeneratingAi ? "⏳ AI đang tạo đề..." : "🤖 AI tạo toàn bộ đề"}
                     </button>
+                    <button onClick={() => void handleAIReview(exam)} disabled={!exam.length || isReviewingAi} style={{ background: "#c2410c", color: "#fff", border: "none", padding: "10px 16px", borderRadius: "8px", fontWeight: "700", cursor: exam.length ? "pointer" : "not-allowed", opacity: exam.length ? 1 : 0.5 }}>🔍 AI phản biện đề đang mở</button>
                     <button onClick={handlePublishAndGetLink} style={{ background: "#0284c7", color: "#fff", border: "none", padding: "10px 16px", borderRadius: "8px", fontWeight: "600", cursor: "pointer" }}>🔗 Xuất link gửi học sinh</button>
                   </div>
                 </div>

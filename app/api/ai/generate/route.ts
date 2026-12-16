@@ -126,6 +126,7 @@ export async function POST(req: NextRequest) {
     const provider = (["gemini", "openai", "anthropic", "openrouter"].includes(providerRaw) ? providerRaw : "gemini") as Provider;
     const model = String(form.get("model") || "").trim().slice(0, 160);
     const mode = String(form.get("mode") || "question");
+    const reviewQuestions = safeJson(String(form.get("questions") || "[]"));
     const topic = String(form.get("topic") || "Khoa học tự nhiên").slice(0, 500);
     const grade = String(form.get("grade") || "6");
     const section = String(form.get("section") || "MCQ").toUpperCase();
@@ -144,7 +145,13 @@ export async function POST(req: NextRequest) {
     }
 
     let instruction = "";
-    if (mode === "exam") {
+    if (mode === "review") {
+      if (!Array.isArray(reviewQuestions) || !reviewQuestions.length || reviewQuestions.length > 40) {
+        return NextResponse.json({ error: "Danh sách câu hỏi phản biện không hợp lệ (1–40 câu)." }, { status: 400 });
+      }
+      instruction = `Bạn là chuyên gia khảo thí Khoa học tự nhiên độc lập. Hãy phản biện bộ câu hỏi sau cho lớp ${grade}, chủ đề ${topic}. Không tự sửa câu hỏi, không tự thay đáp án. Kiểm tra: (1) đúng/sai kiến thức và đáp án; (2) câu chữ rõ ràng, không đa nghĩa; (3) phương án nhiễu hợp lý, không có nhiều đáp án đúng; (4) phù hợp lứa tuổi/chương trình và tài liệu; (5) đúng loại câu, mức độ, điểm; (6) trùng lặp; (7) lỗi dữ kiện/đơn vị/công thức. Phân biệt lỗi chắc chắn với điểm cần giáo viên xác minh. Trả JSON: {"overall":"pass|needs_revision|fail","score":0,"summary":"...","issues":[{"severity":"critical|major|minor|check","questionIndex":1,"category":"...","finding":"...","recommendation":"..."}],"questionReviews":[{"questionIndex":1,"status":"pass|check|revise","answerCheck":"...","clarity":"...","matrixFit":"..."}],"teacherChecklist":["..."]}.
+DỮ LIỆU CÂU HỎI: ${JSON.stringify(reviewQuestions).slice(0, 90000)}`;
+    } else if (mode === "exam") {
       const rows = Array.isArray(matrixRows) ? matrixRows : [];
       const countByCell: Record<string, number> = {};
       if (rows.length) {
@@ -191,6 +198,10 @@ Mỗi câu gồm section (MCQ/TF/SHORT/ESSAY), grade, topic, difficulty (NB/TH/V
 
     const raw = await callProvider(provider, model, prompt, file);
     const data = jsonFromModel(raw || "");
+    if (mode === "review") {
+      if (!data || !Array.isArray(data.issues) || !Array.isArray(data.questionReviews)) throw new Error("Phản hồi phản biện thiếu cấu trúc issues/questionReviews.");
+      return NextResponse.json({ review: data, provider, model: model || undefined });
+    }
     if (!Array.isArray(data.questions)) throw new Error("Phản hồi AI thiếu danh sách questions.");
     const questions = data.questions.slice(0, 40).map((q: any) => ({
       ...q,
