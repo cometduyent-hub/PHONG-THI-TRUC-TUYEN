@@ -32,6 +32,8 @@ type Question = {
   shortAnswer?: string;
   tolerance?: number;
   points: number;
+  qualityStatus?: "pending" | "approved" | "revise" | "check";
+  qualityNote?: string;
 };
 type Matrix = {
   MCQ: Record<Difficulty, number>;
@@ -43,18 +45,18 @@ type MatrixRow = {
   id: string;
   chapter: string;
   unit: string;
-  counts: Record<"MCQ" | "TF" | "SHORT" | "ESSAY", Record<"NB" | "TH" | "VD", number>>;
+  counts: Record<"MCQ" | "TF" | "SHORT" | "ESSAY", Record<Difficulty, number>>;
   pointValues?: Record<"MCQ" | "TF" | "SHORT" | "ESSAY", number>;
 };
 const blankCounts = () => ({
-  MCQ: { NB: 0, TH: 0, VD: 0 },
-  TF: { NB: 0, TH: 0, VD: 0 },
-  SHORT: { NB: 0, TH: 0, VD: 0 },
-  ESSAY: { NB: 0, TH: 0, VD: 0 }
+  MCQ: { NB: 0, TH: 0, VD: 0, VDC: 0 },
+  TF: { NB: 0, TH: 0, VD: 0, VDC: 0 },
+  SHORT: { NB: 0, TH: 0, VD: 0, VDC: 0 },
+  ESSAY: { NB: 0, TH: 0, VD: 0, VDC: 0 }
 });
 function matrixRowPoints(row: MatrixRow): number {
   return (["MCQ", "TF", "SHORT", "ESSAY"] as const).reduce((sum, sec) =>
-    sum + (["NB", "TH", "VD"] as const).reduce((subtotal, d) =>
+    sum + (["NB", "TH", "VD", "VDC"] as const).reduce((subtotal, d) =>
       subtotal + Number(row.counts[sec][d] || 0) * (row.pointValues?.[sec] ?? (sec === "MCQ" ? 0.25 : sec === "TF" ? 0.25 : sec === "SHORT" ? 0.5 : 0.5)), 0), 0);
 }
 type AttachmentItem = { name: string; type: string; size: number; data: string; source?: "upload" | "drawing"; };
@@ -249,9 +251,110 @@ function parseRow(r: Record<string, any>): Question {
     points: Number(r.points || (section === "MCQ" ? 0.25 : section === "TF" ? 1.0 : section === "SHORT" ? 0.5 : 2.0))
   };
 }
+function normalizeMatrixHeader(value: unknown): string {
+  return String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+}
+function matrixHeaderKind(header: string): { field?: "grade" | "chapter" | "unit"; section?: Section; difficulty?: "NB" | "TH" | "VD" | "VDC"; point?: Section } {
+  const h = normalizeMatrixHeader(header);
+  if (["grade","khoi","khoi_lop","lop","khoi_hoc"].includes(h)) return { field: "grade" };
+  if (["chapter","chuong","chu_de","chu_de_chuong","topic","chude","chuong_chu_de"].includes(h) || h.includes("chu_de_chuong")) return { field: "chapter" };
+  if (["unit","lesson","bai","noi_dung","noi_dung_don_vi_kien_thuc","don_vi_kien_thuc","ten_bai"].includes(h) || h.includes("noi_dung_don_vi")) return { field: "unit" };
+  const diff = h.includes("van_dung_cao") || h.endsWith("_vdc") || h.includes("vdc") ? "VDC" : h.includes("nhan_biet") || h.endsWith("_nb") || h.includes("_nb_") ? "NB" : h.includes("thong_hieu") || h.endsWith("_th") || h.includes("_th_") ? "TH" : h.includes("van_dung") || h.endsWith("_vd") || h.includes("_vd_") ? "VD" : undefined;
+  const sec = h.includes("dung_sai") || h.includes("dungsai") || h.includes("true_false") || h.includes("tf") ? "TF" : h.includes("tra_loi_ngan") || h.includes("tralo ngan") || h.includes("short") ? "SHORT" : h.includes("tu_luan") || h.includes("tuluan") || h.includes("essay") ? "ESSAY" : h.includes("tnkq") || h.includes("nhieu_lua_chon") || h.includes("trac_nghiem") || h.includes("multiple_choice") || h.includes("mcq") ? "MCQ" : undefined;
+  if (h.startsWith("diem_") || h.startsWith("point_") || h.startsWith("diemcho_")) {
+    const ps = h.includes("dung_sai") ? "TF" : h.includes("tra_loi_ngan") ? "SHORT" : h.includes("tu_luan") ? "ESSAY" : "MCQ";
+    return { point: ps as Section };
+  }
+  return sec && diff ? { section: sec as Section, difficulty: diff as any } : {};
+}
+function parseMatrixWorkbook(wb: XLSX.WorkBook, fallbackGrade: string): { rows: MatrixRow[]; grade: string; sheet: string } {
+  let best: { rows: MatrixRow[]; grade: string; sheet: string; score: number } | null = null;
+  for (const sheetName of wb.SheetNames) {
+    const sheet = wb.Sheets[sheetName];
+    const grid = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "", raw: false }) as unknown[][];
+    if (!grid.length) continue;
+    const scanLimit = Math.min(8, grid.length);
+    for (let headerRow = 0; headerRow < scanLimit; headerRow++) {
+      const width = Math.max(...grid.slice(headerRow, Math.min(grid.length, headerRow + 3)).map(r => r.length));
+      const headers: string[] = [];
+      const firstHeaderRow = Math.max(0, headerRow - 2);
+      const forwardFilled: string[][] = [];
+      for (let rr = firstHeaderRow; rr <= headerRow; rr++) {
+        const filled: string[] = [];
+        let last = "";
+        for (let c = 0; c < width; c++) {
+          const raw = String(grid[rr]?.[c] ?? "").trim();
+          if (raw) last = raw;
+          filled[c] = raw || last;
+        }
+        forwardFilled.push(filled);
+      }
+      for (let c = 0; c < width; c++) {
+        const parts = forwardFilled.map(row => row[c]).filter(Boolean);
+        headers[c] = parts.join("_");
+      }
+      // Also include a flattened header window for merged, multi-level Excel headers.
+      const kinds = headers.map(matrixHeaderKind);
+      const recognized = kinds.filter(k => k.field || k.section || k.point).length;
+      const matrixCols = kinds.filter(k => k.section && k.difficulty).length;
+      if (recognized < 3 || matrixCols < 1) continue;
+      const mapped: MatrixRow[] = [];
+      let grade = fallbackGrade;
+      for (let r = headerRow + 1; r < grid.length; r++) {
+        const cells = grid[r] || [];
+        if (!cells.some(v => String(v ?? "").trim())) continue;
+        const counts = blankCounts();
+        let chapter = ""; let unit = ""; let rowGrade = "";
+        const pointValues: Record<Section, number> = { MCQ: 0.25, TF: 0.25, SHORT: 0.5, ESSAY: 0.5 };
+        let hasCount = false;
+        kinds.forEach((kind, c) => {
+          const value = cells[c];
+          if (kind.field === "grade" && String(value ?? "").trim()) { const match = String(value).match(/(?:^|\D)(6|7|8|9|10|11|12)(?:\D|$)/); if (match) rowGrade = match[1]; }
+          if (kind.field === "chapter" && String(value ?? "").trim()) chapter = String(value).trim();
+          if (kind.field === "unit" && String(value ?? "").trim()) unit = String(value).trim();
+          if (kind.section && kind.difficulty) {
+            const n = Number(String(value ?? "0").replace(/,/g, "."));
+            if (Number.isFinite(n) && n >= 0) { counts[kind.section][kind.difficulty as Difficulty] = Math.floor(n); if (n > 0) hasCount = true; }
+          }
+          if (kind.point) {
+            const n = Number(String(value ?? "").replace(/,/g, "."));
+            if (Number.isFinite(n) && n > 0) pointValues[kind.point] = n;
+          }
+        });
+        // Common flat Vietnamese templates where labels are not in the first two rows.
+        if (!chapter) {
+          const idx = headers.findIndex(h => /chu_de|chuong|topic/.test(normalizeMatrixHeader(h)));
+          if (idx >= 0) chapter = String(cells[idx] ?? "").trim();
+        }
+        if (!unit) {
+          const idx = headers.findIndex(h => /noi_dung|don_vi|bai|lesson|unit/.test(normalizeMatrixHeader(h)));
+          if (idx >= 0) unit = String(cells[idx] ?? "").trim();
+        }
+        if (rowGrade && ["6","7","8","9","10","11","12"].includes(rowGrade)) grade = rowGrade;
+        if (!chapter && !unit && !hasCount) continue;
+        mapped.push({ id: `mx-${Date.now()}-${r}-${mapped.length}`, chapter: chapter || "Chủ đề chung", unit, counts, pointValues });
+      }
+      const score = mapped.length * 10 + recognized + matrixCols;
+      if (mapped.length && (!best || score > best.score)) best = { rows: mapped, grade, sheet: sheetName, score };
+    }
+  }
+  if (!best) throw new Error("Không nhận diện được bảng ma trận. Cần có cột Chủ đề/Chương, Nội dung/Bài và ít nhất một cột số lượng theo dạng câu + mức độ. Hãy dùng file mẫu Ma_tran.");
+  return { rows: best.rows, grade: best.grade, sheet: best.sheet };
+}
+function normalizeQuestionText(value: string): string {
+  return value.toLocaleLowerCase("vi").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
+}
+function questionSimilarity(a: string, b: string): number {
+  const aa = new Set(normalizeQuestionText(a).split(" ").filter(x => x.length > 2));
+  const bb = new Set(normalizeQuestionText(b).split(" ").filter(x => x.length > 2));
+  if (!aa.size || !bb.size) return 0;
+  let overlap = 0; aa.forEach(x => { if (bb.has(x)) overlap++; });
+  return overlap / (aa.size + bb.size - overlap);
+}
+
 export default function PhysicsArena() {
   const [mode, setMode] = useState<"teacher" | "student">("teacher");
-  const [tab, setTab] = useState<"bank" | "matrix" | "exam" | "grading" | "stats" | "ai_gen" | "teacher_accounts">("bank");
+  const [tab, setTab] = useState<"bank" | "matrix" | "exam" | "grading" | "stats" | "ai_gen" | "quality" | "teacher_accounts">("bank");
   const [questions, setQuestions] = useState<Question[]>(seed);
   const [selectedGrade, setSelectedGrade] = useState<string>("7");
   const [bankSearch, setBankSearch] = useState("");
@@ -624,7 +727,7 @@ export default function PhysicsArena() {
     }
 
     const rowTotal = matrixRows.reduce((sum, row) => sum + (["MCQ", "TF", "SHORT", "ESSAY"] as const).reduce(
-      (subtotal, sec) => subtotal + (["NB", "TH", "VD"] as const).reduce((n, d) => n + Math.max(0, Number(row.counts[sec][d] || 0)), 0), 0
+      (subtotal, sec) => subtotal + (["NB", "TH", "VD", "VDC"] as const).reduce((n, d) => n + Math.max(0, Number(row.counts[sec][d] || 0)), 0), 0
     ), 0);
     const total = rowTotal || (Object.keys(matrix) as Section[]).reduce(
       (sum, sec) => sum + (Object.keys(matrix[sec]) as Difficulty[]).reduce(
@@ -700,7 +803,7 @@ export default function PhysicsArena() {
     }
   }
 
-  async function handleAIReview(questionsToReview: Question[] = (aiGeneratedQuestions.length ? aiGeneratedQuestions : exam)) {
+  async function handleAIReview(questionsToReview: Question[] = (aiGeneratedQuestions.length ? aiGeneratedQuestions : exam), gradeOverride?: string) {
     if (!questionsToReview.length) { setNotice("Chưa có câu hỏi để phản biện."); return; }
     setIsReviewingAi(true); setAiReviewResult(null);
     try {
@@ -708,7 +811,7 @@ export default function PhysicsArena() {
       form.append("mode", "review");
       form.append("provider", aiReviewProvider);
       form.append("model", aiReviewModel.trim());
-      form.append("grade", aiGrade);
+      form.append("grade", gradeOverride || aiGrade);
       form.append("topic", aiTopic || examTopic);
       form.append("documentText", aiDocumentText.slice(0, 80000));
       form.append("questions", JSON.stringify(questionsToReview));
@@ -724,7 +827,6 @@ export default function PhysicsArena() {
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result?.error || `Phản biện lỗi HTTP ${response.status}.`);
       setAiReviewResult({ ...(result.review || {}), preflightIssues });
-      setTab("ai_gen");
       setNotice("AI phản biện đã hoàn tất. Đây là báo cáo tham khảo; giáo viên cần kiểm tra các nhận xét trước khi duyệt đề.");
     } catch (error: any) {
       setNotice(`Không thể phản biện đề: ${error?.message || "Lỗi không xác định."}`);
@@ -790,6 +892,18 @@ export default function PhysicsArena() {
     setNotice(`Đã lưu ${rows.length} câu hỏi vào ngân hàng khối ${selectedGrade}.`);
   }
 
+  async function updateQuestionQuality(question: Question, status: "pending" | "approved" | "revise" | "check") {
+    const updated = { ...question, qualityStatus: status };
+    setQuestions(prev => prev.map(q => q.id === question.id ? updated : q));
+    if (!supabase) { setNotice("Đã cập nhật trạng thái trên màn hình. Cần cấu hình Supabase để lưu lâu dài."); return; }
+    const { error } = await supabase.from("question_bank_items").upsert([{
+      id: String(updated.id), grade: String(updated.grade), subject: updated.subject || "Khoa học tự nhiên",
+      topic: updated.topic || "", section: updated.section, difficulty: updated.difficulty,
+      payload: updated, updated_at: new Date().toISOString()
+    }], { onConflict: "id" });
+    setNotice(error ? `Chưa lưu được trạng thái kiểm định: ${error.message}` : `Đã cập nhật trạng thái câu ${question.id}.`);
+  }
+
   async function deleteBankQuestion(question: Question) {
     if (!confirm("Xóa câu hỏi này khỏi danh sách và ngân hàng đã lưu?")) return;
     setQuestions(prev => prev.filter(q => q.id !== question.id));
@@ -803,7 +917,7 @@ export default function PhysicsArena() {
   function exportMatrixExcel() {
     const rows = matrixRows.map(row => ({
       grade: selectedGrade, chapter: row.chapter, unit: row.unit,
-      ...Object.fromEntries(([["MCQ","TNKQ"],["TF","DungSai"],["SHORT","TraLoiNgan"],["ESSAY","TuLuan"]] as const).flatMap(([sec,prefix]) => (["NB","TH","VD"] as const).map(d => [`${prefix}_${d}`, row.counts[sec][d]]))),
+      ...Object.fromEntries(([["MCQ","TNKQ"],["TF","DungSai"],["SHORT","TraLoiNgan"],["ESSAY","TuLuan"]] as const).flatMap(([sec,prefix]) => (["NB","TH","VD","VDC"] as const).map(d => [`${prefix}_${d}`, row.counts[sec][d]]))),
       diem_MCQ: row.pointValues?.MCQ ?? 0.25, diem_TF: row.pointValues?.TF ?? 0.25, diem_SHORT: row.pointValues?.SHORT ?? 0.5, diem_ESSAY: row.pointValues?.ESSAY ?? 0.5
     }));
     const wb = XLSX.utils.book_new();
@@ -812,36 +926,30 @@ export default function PhysicsArena() {
   }
 
   function importMatrixExcel(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]; if (!file) return;
+    const file = e.target.files?.[0];
+    if (!file) return;
     const reader = new FileReader();
     reader.onload = ev => {
       try {
-        const wb = XLSX.read(ev.target?.result, { type: "array" });
-        const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]) as Record<string, any>[];
-        if (!rows.length) throw new Error("File không có dữ liệu.");
-        const toNum = (v:any) => Math.max(0, Math.floor(Number(v || 0)));
-        const mapped: MatrixRow[] = rows.map((r,i) => {
-          const counts = blankCounts();
-          const aliases: Record<string,string> = { MCQ:"TNKQ", TF:"DungSai", SHORT:"TraLoiNgan", ESSAY:"TuLuan" };
-          (Object.keys(aliases) as Section[]).forEach(sec => (["NB","TH","VD"] as const).forEach(d => {
-            const candidates = [`${aliases[sec]}_${d}`, `${sec}_${d}`, `${sec}${d}`, `${sec}_${d.toLowerCase()}`];
-            const key = candidates.find(k => r[k] !== undefined);
-            if (key) counts[sec][d] = toNum(r[key]);
-          }));
-          return { id: `mx-${Date.now()}-${i}`, chapter: String(r.chapter || r.Chuong || r["Chủ đề/Chương"] || "Chủ đề chung"), unit: String(r.unit || r.Bai || r["Nội dung/đơn vị kiến thức"] || ""), counts, pointValues: { MCQ:Number(r.diem_MCQ ?? 0.25), TF:Number(r.diem_TF ?? 0.25), SHORT:Number(r.diem_SHORT ?? 0.5), ESSAY:Number(r.diem_ESSAY ?? 0.5) } };
-        });
-        const gradeFromFile = String(rows[0].grade || selectedGrade);
-        if (["6","7","8","9","10","11","12"].includes(gradeFromFile)) {
-          setSelectedGrade(gradeFromFile);
-          void loadQuestionBank(gradeFromFile);
-          void loadSavedMatrices(gradeFromFile);
+        const wb = XLSX.read(ev.target?.result, { type: "array", cellDates: false });
+        const parsed = parseMatrixWorkbook(wb, selectedGrade);
+        if (!parsed.rows.length) throw new Error("Không tìm thấy dòng chủ đề/bài có dữ liệu.");
+        if (parsed.grade !== selectedGrade) {
+          setSelectedGrade(parsed.grade);
+          void loadQuestionBank(parsed.grade);
+          void loadSavedMatrices(parsed.grade);
         }
-        setMatrixRows(mapped);
-        setMatrixTitle(file.name.replace(/\.xlsx?$/i, ""));
-        setNotice(`Đã nhập ${mapped.length} dòng ma trận từ ${file.name}. Kiểm tra lại trước khi lưu.`);
-      } catch (err:any) { setNotice("Không đọc được ma trận Excel: " + (err?.message || "Sai định dạng.")); }
-      e.target.value = "";
+        setMatrixRows(parsed.rows);
+        setMatrixTitle(file.name.replace(/\.(xlsx?|csv)$/i, ""));
+        const topicCount = parsed.rows.filter(r => r.chapter || r.unit).length;
+        setNotice(`Đã nhập ${parsed.rows.length} dòng (${topicCount} chủ đề/bài) từ sheet “${parsed.sheet}”, khối ${parsed.grade}. Hãy kiểm tra rồi lưu ma trận.`);
+      } catch (err: any) {
+        setNotice("Không đọc được ma trận Excel: " + (err?.message || "Sai định dạng."));
+      } finally {
+        e.target.value = "";
+      }
     };
+    reader.onerror = () => { setNotice("Không thể đọc tệp Excel. Vui lòng thử lưu lại dưới định dạng .xlsx."); e.target.value = ""; };
     reader.readAsArrayBuffer(file);
   }
 
@@ -866,8 +974,15 @@ export default function PhysicsArena() {
   function applySavedMatrix(id: string) {
     const found = savedMatrices.find(m => m.id === id);
     if (!found) return;
-    setMatrixRows(found.matrix_data || []); setMatrixTitle(found.title);
-    setNotice(`Đã mở ma trận “${found.title}”.`);
+    const normalizedRows = (found.matrix_data || []).map((row: any, index: number) => {
+      const counts = blankCounts();
+      (["MCQ", "TF", "SHORT", "ESSAY"] as Section[]).forEach(sec => (["NB", "TH", "VD", "VDC"] as Difficulty[]).forEach(d => {
+        counts[sec][d] = Math.max(0, Math.floor(Number(row?.counts?.[sec]?.[d] || 0)));
+      }));
+      return { ...row, id: String(row.id || `saved-${index}`), chapter: String(row.chapter || ""), unit: String(row.unit || ""), counts } as MatrixRow;
+    });
+    setMatrixRows(normalizedRows); setMatrixTitle(found.title);
+    setNotice(`Đã mở ma trận “${found.title}” gồm ${normalizedRows.length} dòng kiến thức.`);
   }
 
   function generateExam() {
@@ -882,13 +997,13 @@ export default function PhysicsArena() {
       if (!unit && !chapter) return true;
       return (!!unit && (searchable.includes(unit) || (!!topic && unit.includes(topic)))) || (!!chapter && searchable.includes(chapter));
     };
-    const sourceRows = matrixRows.filter(r => (r.chapter || r.unit) && (["MCQ","TF","SHORT","ESSAY"] as const).some(sec => (["NB","TH","VD"] as const).some(d => Number(r.counts[sec][d] || 0) > 0)));
+    const sourceRows = matrixRows.filter(r => (r.chapter || r.unit) && (["MCQ","TF","SHORT","ESSAY"] as const).some(sec => (["NB","TH","VD","VDC"] as const).some(d => Number(r.counts[sec][d] || 0) > 0)));
     let requestedCells = 0;
     let selectedCells = 0;
     if (sourceRows.length) {
       sourceRows.forEach((row, rowIndex) => {
         const rowPool = gradePool.filter(q => matchRow(q,row));
-        (["MCQ","SHORT","ESSAY"] as const).forEach(sec => (["NB","TH","VD"] as const).forEach(d => {
+        (["MCQ","SHORT","ESSAY"] as const).forEach(sec => (["NB","TH","VD","VDC"] as const).forEach(d => {
           const n = Number(row.counts[sec][d] || 0);
           requestedCells += n;
           if (!n) return;
@@ -897,13 +1012,13 @@ export default function PhysicsArena() {
           chosen.forEach(q => { selected.push(q); used.add(q.id); selectedCells++; });
         }));
         // Trong ma trận chi tiết, các ô Đúng/Sai là số ý nhận định theo mức độ.
-        const remaining: Record<"NB"|"TH"|"VD",number> = { NB:Number(row.counts.TF.NB||0), TH:Number(row.counts.TF.TH||0), VD:Number(row.counts.TF.VD||0) };
-        requestedCells += remaining.NB + remaining.TH + remaining.VD;
+        const remaining: Record<Difficulty,number> = { NB:Number(row.counts.TF.NB||0), TH:Number(row.counts.TF.TH||0), VD:Number(row.counts.TF.VD||0), VDC:Number(row.counts.TF.VDC||0) };
+        requestedCells += remaining.NB + remaining.TH + remaining.VD + remaining.VDC;
         const tfPool = shuffle(rowPool.filter(q => q.section === "TF" && q.subTfs?.length && !used.has(q.id)));
         tfPool.forEach(q => {
           const picked: SubTFItem[] = [];
           (q.subTfs || []).forEach(item => {
-            if ((item.difficulty === "NB" || item.difficulty === "TH" || item.difficulty === "VD") && remaining[item.difficulty] > 0) { picked.push(item); remaining[item.difficulty]--; }
+            if ((item.difficulty === "NB" || item.difficulty === "TH" || item.difficulty === "VD" || item.difficulty === "VDC") && remaining[item.difficulty] > 0) { picked.push(item); remaining[item.difficulty]--; }
           });
           if (picked.length) {
             const clone: Question = { ...q, id: `${q.id}_M${rowIndex}_${Date.now().toString(36)}`, subTfs:picked, difficulty:picked[0].difficulty, points:picked.length * 0.25 };
@@ -1334,6 +1449,7 @@ const exportSubmissionsExcel = () => {
             {[
               ["bank", "📚", "Ngân hàng câu hỏi"],
               ["ai_gen", "🤖", "AI Tạo đề thông minh"],
+              ["quality", "🧪", "Kiểm định ngân hàng AI"],
               ["matrix", "🧩", "Ma trận & tạo đề"],
               ["exam", "📝", "Xem & Sửa đề"],
               ["grading", "✍️", "Chấm bài tự luận"],
@@ -1603,6 +1719,41 @@ const exportSubmissionsExcel = () => {
               </div>
             )}
 
+            {tab === "quality" && (() => {
+              const gradeQuestions = questions.filter(q => String(q.grade) === selectedGrade);
+              const pending = gradeQuestions.filter(q => !q.qualityStatus || q.qualityStatus === "pending").length;
+              const approved = gradeQuestions.filter(q => q.qualityStatus === "approved").length;
+              const revise = gradeQuestions.filter(q => q.qualityStatus === "revise").length;
+              const check = gradeQuestions.filter(q => q.qualityStatus === "check").length;
+              const duplicateIds = new Set<string>();
+              for (let i = 0; i < gradeQuestions.length; i++) for (let j = i + 1; j < gradeQuestions.length; j++) {
+                if (questionSimilarity(gradeQuestions[i].content, gradeQuestions[j].content) >= 0.84) { duplicateIds.add(gradeQuestions[i].id); duplicateIds.add(gradeQuestions[j].id); }
+              }
+              const incomplete = gradeQuestions.filter(q => !q.content?.trim() || (q.section === "MCQ" && (!q.options || q.options.length !== 4 || !q.options.some(o => o.key === q.correctOption))) || (q.section === "TF" && (!q.subTfs || q.subTfs.length < 2 || q.subTfs.length > 4)) || !(Number(q.points) > 0));
+              return <div>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}>
+                  <div><h2 style={{margin:0,color:"#0f766e"}}>Kiểm định chất lượng ngân hàng câu hỏi</h2><p style={{margin:"5px 0 0",fontSize:13,color:"#64748b"}}>Rà soát cấu trúc tự động, phát hiện câu có nội dung gần trùng và theo dõi quyết định chuyên môn của giáo viên.</p></div>
+                  <select value={selectedGrade} onChange={e=>{const g=e.target.value;setSelectedGrade(g);void loadQuestionBank(g);}} style={{padding:9,border:"1px solid #99f6e4",borderRadius:8,fontWeight:700}}>{["6","7","8","9","10","11","12"].map(g=><option key={g} value={g}>Khối {g}</option>)}</select>
+                </div>
+                <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:10,margin:"18px 0"}}>
+                  {[ ["Tổng câu",gradeQuestions.length,"#e0f2fe"],["Chưa kiểm định",pending,"#f1f5f9"],["Đã duyệt",approved,"#dcfce7"],["Cần sửa",revise,"#fee2e2"],["Cần xác minh",check,"#fef3c7"],["Gần trùng",duplicateIds.size,"#ffedd5"],["Lỗi cấu trúc",incomplete.length,"#fce7f3"] ].map(([label,value,bg])=><div key={String(label)} style={{padding:12,borderRadius:9,background:String(bg),border:"1px solid #e2e8f0"}}><div style={{fontSize:11,color:"#475569"}}>{label}</div><b style={{fontSize:22,color:"#0f172a"}}>{value}</b></div>)}
+                </div>
+                <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12,alignItems:"center"}}>
+                  <select value={aiReviewProvider} onChange={e=>{const v=e.target.value;setAiReviewProvider(v);setAiReviewModel(v==="gemini"?"gemini-3.8-flash":v==="openai"?"gpt-6.3-astra":v==="anthropic"?"claude-sonnet-5-5":"openai/gpt-6.3-astra");}} style={{padding:"8px",border:"1px solid #cbd5e1",borderRadius:7}}><option value="openai">OpenAI</option><option value="gemini">Gemini</option><option value="anthropic">Claude</option><option value="openrouter">OpenRouter</option></select>
+                  <input value={aiReviewModel} onChange={e=>setAiReviewModel(e.target.value)} aria-label="Model AI kiểm định" placeholder="Model kiểm định" style={{padding:"8px",border:"1px solid #cbd5e1",borderRadius:7,minWidth:190}} />
+                  <button onClick={()=>void loadQuestionBank(selectedGrade)} style={{padding:"8px 12px",border:0,borderRadius:7,background:"#475569",color:"white",cursor:"pointer"}}>↻ Tải lại ngân hàng</button>
+                  <button onClick={()=>void handleAIReview(gradeQuestions.slice(0,40), selectedGrade)} disabled={isReviewingAi || !gradeQuestions.length} style={{padding:"8px 12px",border:0,borderRadius:7,background:"#c2410c",color:"white",cursor:"pointer"}}>{isReviewingAi?"Đang kiểm định AI...":"🤖 AI phản biện tối đa 40 câu đầu"}</button>
+                  <button onClick={()=>setTab("ai_gen")} style={{padding:"8px 12px",border:0,borderRadius:7,background:"#0d9488",color:"white",cursor:"pointer"}}>Mở trang AI tạo đề</button>
+                </div>
+                {aiReviewResult && <div style={{padding:12,background:"#fff7ed",border:"1px solid #fdba74",borderRadius:8,marginBottom:12}}><b>Kết quả AI gần nhất:</b> {aiReviewResult.overall} · {aiReviewResult.summary}</div>}
+                <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}><thead><tr style={{background:"#f0fdfa"}}>{["Câu hỏi","Chủ đề · Dạng · Mức độ","Kiểm tra","Trạng thái","Thao tác"].map(x=><th key={x} style={{padding:9,border:"1px solid #cbd5e1",textAlign:"left"}}>{x}</th>)}</tr></thead><tbody>
+                  {gradeQuestions.map(q=>{const structural = !q.content?.trim() || (q.section === "MCQ" && (!q.options || q.options.length!==4 || !q.options.some(o=>o.key===q.correctOption))) || (q.section === "TF" && (!q.subTfs || q.subTfs.length<2 || q.subTfs.length>4)) || !(Number(q.points)>0); const duplicate=duplicateIds.has(q.id); return <tr key={q.id}><td style={{padding:9,border:"1px solid #e2e8f0",minWidth:260}}><b>{q.id}</b><div style={{marginTop:4}}>{q.content}</div></td><td style={{padding:9,border:"1px solid #e2e8f0"}}>{q.chapter || q.topic}<div>{q.section} · {q.difficulty}</div></td><td style={{padding:9,border:"1px solid #e2e8f0",color:structural||duplicate?"#b91c1c":"#047857"}}>{structural?"Lỗi cấu trúc":duplicate?"Có câu gần trùng":"Cấu trúc cơ bản đạt"}</td><td style={{padding:9,border:"1px solid #e2e8f0"}}>{({pending:"Chưa kiểm định",approved:"Đã duyệt",revise:"Cần sửa",check:"Cần xác minh"} as any)[q.qualityStatus || "pending"]}</td><td style={{padding:9,border:"1px solid #e2e8f0",minWidth:170}}><div style={{display:"flex",gap:5,flexWrap:"wrap"}}><button onClick={()=>void updateQuestionQuality(q,"approved")} style={{padding:"5px 7px",border:0,borderRadius:5,background:"#dcfce7",cursor:"pointer"}}>Duyệt</button><button onClick={()=>void updateQuestionQuality(q,"revise")} style={{padding:"5px 7px",border:0,borderRadius:5,background:"#fee2e2",cursor:"pointer"}}>Cần sửa</button><button onClick={()=>void updateQuestionQuality(q,"check")} style={{padding:"5px 7px",border:0,borderRadius:5,background:"#fef3c7",cursor:"pointer"}}>Xác minh</button></div></td></tr>})}
+                  {!gradeQuestions.length && <tr><td colSpan={5} style={{padding:18,textAlign:"center",color:"#64748b"}}>Chưa có câu hỏi trong ngân hàng khối {selectedGrade}. Hãy tải ngân hàng hoặc nhập câu hỏi.</td></tr>}
+                </tbody></table></div>
+                <p style={{fontSize:11,color:"#64748b",marginTop:10}}>Lưu ý: phát hiện gần trùng dựa trên độ tương đồng từ khóa, không thay thế đánh giá nội dung. AI phản biện chỉ hỗ trợ; giáo viên chịu trách nhiệm duyệt cuối cùng.</p>
+              </div>;
+            })()}
+
             {tab === "matrix" && (
               <div>
                 <div className="panel-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px", flexWrap: "wrap", gap: "10px" }}>
@@ -1660,27 +1811,27 @@ const exportSubmissionsExcel = () => {
                       <thead>
                         <tr style={{ background: "#ccfbf1" }}>
                           <th rowSpan={2} style={matrixCell}>Chủ đề/Chương</th><th rowSpan={2} style={matrixCell}>Nội dung/đơn vị kiến thức</th>
-                          <th colSpan={3} style={matrixCell}>Nhiều lựa chọn</th><th colSpan={3} style={matrixCell}>Đúng - Sai</th><th colSpan={3} style={matrixCell}>Trả lời ngắn</th><th colSpan={3} style={matrixCell}>Tự luận</th><th rowSpan={2} style={matrixCell}>Tổng câu/ý</th><th rowSpan={2} style={matrixCell}>Điểm</th><th rowSpan={2} style={matrixCell}>Tỉ lệ % điểm</th><th rowSpan={2} style={matrixCell}>Xóa</th>
+                          <th colSpan={4} style={matrixCell}>Nhiều lựa chọn</th><th colSpan={4} style={matrixCell}>Đúng - Sai</th><th colSpan={4} style={matrixCell}>Trả lời ngắn</th><th colSpan={4} style={matrixCell}>Tự luận</th><th rowSpan={2} style={matrixCell}>Tổng câu/ý</th><th rowSpan={2} style={matrixCell}>Điểm</th><th rowSpan={2} style={matrixCell}>Tỉ lệ % điểm</th><th rowSpan={2} style={matrixCell}>Xóa</th>
                         </tr>
-                        <tr style={{ background: "#f0fdfa" }}>{Array.from({length:4}).flatMap((_,i)=>["Biết","Hiểu","Vận dụng"].map((d,j)=><th key={`${i}-${j}`} style={matrixCell}>{d}</th>))}</tr>
+                        <tr style={{ background: "#f0fdfa" }}>{Array.from({length:4}).flatMap((_,i)=>["Biết","Hiểu","Vận dụng","Vận dụng cao"].map((d,j)=><th key={`${i}-${j}`} style={matrixCell}>{d}</th>))}</tr>
                       </thead>
                       <tbody>
                         {matrixRows.map(row => {
-                          const totalQuestions = (["MCQ","TF","SHORT","ESSAY"] as const).reduce((sum, sec) => sum + (["NB","TH","VD"] as const).reduce((n,d)=>n+Number(row.counts[sec][d]||0),0),0);
+                          const totalQuestions = (["MCQ","TF","SHORT","ESSAY"] as const).reduce((sum, sec) => sum + (["NB","TH","VD","VDC"] as const).reduce((n,d)=>n+Number(row.counts[sec][d]||0),0),0);
                           const points = matrixRowPoints(row);
                           const totalMatrixPoints = matrixRows.reduce((sum, item) => sum + matrixRowPoints(item), 0);
                           return <tr key={row.id}>
                             <td style={matrixCell}><input aria-label="Chủ đề hoặc chương" value={row.chapter} onChange={e=>setMatrixRows(rows=>rows.map(r=>r.id===row.id?{...r,chapter:e.target.value}:r))} placeholder="Chương..." style={matrixInput}/></td>
                             <td style={matrixCell}><input aria-label="Nội dung đơn vị kiến thức" value={row.unit} onChange={e=>setMatrixRows(rows=>rows.map(r=>r.id===row.id?{...r,unit:e.target.value}:r))} placeholder="Bài..." style={{...matrixInput,minWidth:"210px"}}/></td>
-                            {(["MCQ","TF","SHORT","ESSAY"] as const).flatMap(sec=>(["NB","TH","VD"] as const).map(d=><td key={`${sec}-${d}`} style={matrixCell}><input aria-label={`${sec} ${d}`} type="number" min="0" max="40" value={row.counts[sec][d]} onChange={e=>{const v=Math.max(0,Math.min(40,Math.floor(Number(e.target.value)||0)));setMatrixRows(rows=>rows.map(r=>r.id===row.id?{...r,counts:{...r.counts,[sec]:{...r.counts[sec],[d]:v}}}:r));}} style={{...matrixInput,width:"48px",textAlign:"center"}}/></td>))}
+                            {(["MCQ","TF","SHORT","ESSAY"] as const).flatMap(sec=>(["NB","TH","VD","VDC"] as const).map(d=><td key={`${sec}-${d}`} style={matrixCell}><input aria-label={`${sec} ${d}`} type="number" min="0" max="40" value={row.counts[sec][d]} onChange={e=>{const v=Math.max(0,Math.min(40,Math.floor(Number(e.target.value)||0)));setMatrixRows(rows=>rows.map(r=>r.id===row.id?{...r,counts:{...r.counts,[sec]:{...r.counts[sec],[d]:v}}}:r));}} style={{...matrixInput,width:"48px",textAlign:"center"}}/></td>))}
                             <td style={matrixCell}><b>{totalQuestions}</b></td><td style={matrixCell}><b>{points.toFixed(2)}</b></td><td style={matrixCell}><b>{totalMatrixPoints ? (points / totalMatrixPoints * 100).toFixed(1) : "0.0"}%</b></td>
                             <td style={matrixCell}><button onClick={()=>setMatrixRows(rows=>rows.filter(r=>r.id!==row.id))} style={{color:"#b91c1c",border:0,background:"transparent",cursor:"pointer"}}>Xóa</button></td>
                           </tr>;
                         })}
                       </tbody>
                       <tfoot><tr style={{background:"#ccfbf1"}}><td colSpan={2} style={matrixCell}><b>TỔNG</b></td>
-                        {(["MCQ","TF","SHORT","ESSAY"] as const).flatMap(sec=>(["NB","TH","VD"] as const).map(d=><td key={`${sec}-${d}`} style={matrixCell}><b>{matrixRows.reduce((n,r)=>n+Number(r.counts[sec][d]||0),0)}</b></td>))}
-                        <td style={matrixCell}><b>{matrixRows.reduce((sum,r)=>sum+(["MCQ","TF","SHORT","ESSAY"] as const).reduce((a,sec)=>a+(["NB","TH","VD"] as const).reduce((b,d)=>b+Number(r.counts[sec][d]||0),0),0),0)}</b></td>
+                        {(["MCQ","TF","SHORT","ESSAY"] as const).flatMap(sec=>(["NB","TH","VD","VDC"] as const).map(d=><td key={`${sec}-${d}`} style={matrixCell}><b>{matrixRows.reduce((n,r)=>n+Number(r.counts[sec][d]||0),0)}</b></td>))}
+                        <td style={matrixCell}><b>{matrixRows.reduce((sum,r)=>sum+(["MCQ","TF","SHORT","ESSAY"] as const).reduce((a,sec)=>a+(["NB","TH","VD","VDC"] as const).reduce((b,d)=>b+Number(r.counts[sec][d]||0),0),0),0)}</b></td>
                         <td style={matrixCell}><b>{matrixRows.reduce((sum,r)=>sum+matrixRowPoints(r),0).toFixed(2)}</b></td><td style={matrixCell}><b>{matrixRows.reduce((sum,r)=>sum+matrixRowPoints(r),0) ? "100%" : "0%"}</b></td><td style={matrixCell}>—</td></tr></tfoot>
                     </table>
                   </div>

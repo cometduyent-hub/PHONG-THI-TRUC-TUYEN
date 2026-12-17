@@ -155,7 +155,7 @@ DỮ LIỆU CÂU HỎI: ${JSON.stringify(reviewQuestions).slice(0, 90000)}`;
       const rows = Array.isArray(matrixRows) ? matrixRows : [];
       const countByCell: Record<string, number> = {};
       if (rows.length) {
-        for (const row of rows) for (const sec of ["MCQ", "TF", "SHORT", "ESSAY"]) for (const d of ["NB", "TH", "VD"]) {
+        for (const row of rows) for (const sec of ["MCQ", "TF", "SHORT", "ESSAY"]) for (const d of ["NB", "TH", "VD", "VDC"]) {
           const n = Math.max(0, Math.floor(Number(row?.counts?.[sec]?.[d] || 0)));
           if (n) countByCell[`${sec}-${d}`] = (countByCell[`${sec}-${d}`] || 0) + n;
         }
@@ -166,12 +166,12 @@ DỮ LIỆU CÂU HỎI: ${JSON.stringify(reviewQuestions).slice(0, 90000)}`;
         }
       }
       const rawCellTotal = Object.values(countByCell).reduce((a, n) => a + n, 0);
-      const tfItems = rows.reduce((sum: number, row: any) => sum + (["NB", "TH", "VD"] as const).reduce((n, d) => n + Math.max(0, Math.floor(Number(row?.counts?.TF?.[d] || 0))), 0), 0);
+      const tfItems = rows.reduce((sum: number, row: any) => sum + (["NB", "TH", "VD", "VDC"] as const).reduce((n, d) => n + Math.max(0, Math.floor(Number(row?.counts?.TF?.[d] || 0))), 0), 0);
       const nonTfItems = rawCellTotal - tfItems;
       const tfQuestionCount = rows.length
         ? Object.values(rows.reduce((groups: Record<string, number>, row: any) => {
             const chapter = String(row?.chapter || row?.id || "Chủ đề chung");
-            const n = (["NB", "TH", "VD"] as const).reduce((subtotal, d) => subtotal + Math.max(0, Math.floor(Number(row?.counts?.TF?.[d] || 0))), 0);
+            const n = (["NB", "TH", "VD", "VDC"] as const).reduce((subtotal, d) => subtotal + Math.max(0, Math.floor(Number(row?.counts?.TF?.[d] || 0))), 0);
             groups[chapter] = (groups[chapter] || 0) + n;
             return groups;
           }, {})).reduce((sum: number, n: any) => sum + Math.ceil(Number(n) / 4), 0)
@@ -180,7 +180,7 @@ DỮ LIỆU CÂU HỎI: ${JSON.stringify(reviewQuestions).slice(0, 90000)}`;
       if (!requested) return NextResponse.json({ error: "Ma trận chưa có số lượng câu hỏi." }, { status: 400 });
       if (requested > 40) return NextResponse.json({ error: "Mỗi lần tạo tối đa 40 câu hỏi." }, { status: 400 });
       instruction = `Tạo đúng ${requested} đối tượng câu hỏi cho đề kiểm tra Khoa học tự nhiên lớp ${grade}, chủ đề ${topic}. Phân bổ số lượng ô theo ma trận: ${JSON.stringify(countByCell)}.
-Với ma trận theo chương/bài, các số ở cột Đúng-Sai là số ý nhận định (mỗi ý 0,25 điểm), KHÔNG phải số câu Đúng-Sai hoàn chỉnh. Gom các ý theo chương thành câu Đúng-Sai có tối đa 4 ý a/b/c/d; giữ nguyên tổng số ý theo từng mức độ NB/TH/VD trong từng chương khi có thể. Mỗi câu Đúng-Sai có points tổng bằng số ý × 0,25.
+Với ma trận theo chương/bài, các số ở cột Đúng-Sai là số ý nhận định (mỗi ý 0,25 điểm), KHÔNG phải số câu Đúng-Sai hoàn chỉnh. Gom các ý theo chương thành câu Đúng-Sai có tối đa 4 ý a/b/c/d; giữ nguyên tổng số ý theo từng mức độ NB/TH/VD/VDC trong từng chương khi có thể. Mỗi câu Đúng-Sai có points tổng bằng số ý × 0,25.
 Nếu có ma trận theo chương/bài bên dưới, câu hỏi phải bám đúng từng dòng và phân bổ đúng số lượng ở từng ô; không được tự ý thay đổi loại câu hoặc mức độ.
 Ma trận chương/bài: ${JSON.stringify(rows)}.
 Mỗi câu gồm section (MCQ/TF/SHORT/ESSAY), grade, topic, difficulty (NB/TH/VD/VDC), content, points. MCQ phải có options gồm đủ A-D và correctOption. TF phải có subTfs gồm a,b,c,d (ý cuối có thể bỏ nếu ít hơn 4), mỗi ý có content,key,difficulty. SHORT phải có shortAnswer và tolerance. ESSAY phải có nội dung, points; điểm của câu tự luận phải bám pointValues trong từng dòng ma trận.

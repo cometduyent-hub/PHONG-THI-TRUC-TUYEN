@@ -187,3 +187,11 @@ Model mặc định được điền trong giao diện nhưng giáo viên có th
 V2.2 bổ sung chế độ `mode=review` trong API AI và giao diện phản biện độc lập. Giáo viên có thể dùng nhà cung cấp/mô hình khác với AI biên soạn để rà soát đáp án, độ rõ nghĩa, độ phù hợp ma trận, mức độ, điểm số, lỗi dữ kiện và trùng lặp. Ứng dụng cũng kiểm tra cấu trúc câu hỏi trước khi gửi phản biện. Xem `AI_EXAM_REVIEW_V2.2.md`.
 
 Không có migration SQL mới. Các API key tiếp tục được cấu hình ở Vercel Environment Variables phía máy chủ.
+
+
+## V2.3 – Matrix Excel & AI Question Quality
+
+- Import matrix workbooks across multiple sheets with flexible Vietnamese/English and multi-row headers.
+- Detailed matrix supports NB/TH/VD/VDC across all question types.
+- Added teacher-facing question-bank quality review, structural checks, near-duplicate screening, and persisted review statuses in each question payload.
+- See `MATRIX_EXCEL_GUIDE_V2.3.md` and `UPGRADE_V2.3_NOTES.md`.
